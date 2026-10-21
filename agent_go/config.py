@@ -215,7 +215,7 @@ DEFAULT_CONFIG = {
         # 的子任务在波次内互斥串行；云端路由子任务不受影响，仍按 --parallel 并行。
         "local_model_serialize": True,
     },
-    "worker_backend": "",           # B3 显式 worker backend（"pi" 等）；空 = 按既有策略解析（claude/agent_loop）
+    "worker_backend": "",           # B3 显式 worker backend（"pi"/"codex"/"openhands" 等）；空 = 按既有策略解析（claude/agent_loop）
     # B4 声明式 backend 路由（空 = 不覆盖；非 claude 仅 headless 生效）。
     # 注意命名避开 deprecated 的 worker_backends（模型名→ANTHROPIC_BASE_URL 映射）。
     "worker_backend_by_difficulty": {

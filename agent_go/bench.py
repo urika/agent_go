@@ -516,7 +516,8 @@ def cmd_bench(args=None) -> None:
                              worker_backend=worker_backend,
                              bench_endpoint=bench_endpoint,
                              bench_key_env=bench_key_env,
-                             timeout_margin=float(getattr(args, "timeout_margin", 1.0) or 1.0))
+                             timeout_margin=float(getattr(args, "timeout_margin", 1.0) or 1.0),
+                             config_file=getattr(args, "config_file", "") or "")
         # ISSUE-38：任务结束后清理 fixture 源仓库失效 worktree 注册
         # （timeout/SIGKILL 打断时 pipeline 清理不执行，注册项残留）
         _prune_fixture_worktrees(_repo)
@@ -668,7 +669,8 @@ def _run_one_task(task: dict, repo: Path, model: str, task_id: str,
                   with_knowledge: bool = False, fork_retry: bool = False,
                   worker_backend: str = "",
                   bench_endpoint: str = "", bench_key_env: str = "",
-                  timeout_margin: float = 1.0) -> list[dict]:
+                  timeout_margin: float = 1.0,
+                  config_file: str = "") -> list[dict]:
     """跑一次任务 → 读产物 → 返回每子任务的结构化结果列表。
 
     hard_model: CR-建议#5——hard 难度子任务使用的更强模型（留空 = 与候选 model 相同）。
@@ -695,10 +697,13 @@ def _run_one_task(task: dict, repo: Path, model: str, task_id: str,
     # 关键修复（ISSUE bench 空 api_key）：之前硬编码 anthropic + api_key="" 导致
     # plan 生成回落到本地模型（offline）→ 全部 [no_changes] / pass_rate=0%。
     # 现在从用户 ~/.agent_go/config.json 读取 plan_api，保留其 provider/base_url/api_key/model。
+    # --config-file（2026-10-22 实装，此前为无消费死 flag）：按次覆盖用户 config 来源，
+    # 典型用途=清空 plan_api.worker_base_url/worker_backends 以禁用 worker_local 代理注入。
     user_config: dict = {}
-    if CONFIG_PATH.exists():
+    _cfg_src = Path(config_file).expanduser() if config_file else CONFIG_PATH
+    if _cfg_src.exists():
         try:
-            user_config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            user_config = json.loads(_cfg_src.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             user_config = {}
 

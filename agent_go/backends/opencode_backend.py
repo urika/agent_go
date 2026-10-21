@@ -257,9 +257,11 @@ class OpenCodeBackend(BaseBackend):
                 backend_time=time.time() - start,
             )
 
-        # --auto 必须：headless 下无交互批准权限的途径，不带会无限挂起；
-        # --pure 禁外部插件，保证 bench 口径不受用户环境影响。
-        cmd = [oc_bin, "run", "--format", "json", "--auto", "--pure"]
+        # --auto 必须：headless 下无交互批准权限的途径，不带会无限挂起。
+        # --pure（禁外部插件）在 opencode v2.0.32 已移除——传了会打印 USAGE 后 exit 1
+        # （2026-10-22 smoke-direct 锦标赛 opencode 臂全灭根因，见 spec §8 重跑 #3）。
+        # 插件隔离改由 OPENCODE_CONFIG 承担（_env_with_snapshot_off 注入的临时 config）。
+        cmd = [oc_bin, "run", "--format", "json", "--auto"]
         if ctx.extra.get("readonly"):
             cmd += ["--agent", OPENCODE_READONLY_AGENT]
         if ctx.routed_model:

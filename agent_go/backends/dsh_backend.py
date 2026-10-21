@@ -284,8 +284,15 @@ class DSHBackend(BaseBackend):
 
     @classmethod
     def available(cls) -> bool:
-        """npx 可用且用户级 dsh 配置存在（~/.dsh/settings.yaml）。"""
-        return bool(shutil.which("npx")) and DSH_USER_SETTINGS.exists()
+        """本地 dsh 二进制可用，或（回退）npx 可用且用户级 dsh 配置存在。"""
+        return bool(cls._local_bin()) or (
+            bool(shutil.which("npx")) and DSH_USER_SETTINGS.exists()
+        )
+
+    @staticmethod
+    def _local_bin() -> str:
+        """本机已安装的 dsh CLI（≥0.2.0 调用形态 `dsh headless "<task>"`）。"""
+        return shutil.which("dsh") or ""
 
     def run(self, ctx: BackendContext) -> SubtaskResult:
         start = time.time()
@@ -294,14 +301,20 @@ class DSHBackend(BaseBackend):
             ctx.logger.error(f"[DSHBackend] {err}")
             return SubtaskResult(returncode=2, stderr=err, sandbox_type="dsh",
                                  backend_time=time.time() - start)
-        if not shutil.which("npx"):
-            err = "npx not found on PATH（dsh 需要 Node.js，见 stage13-b8 评估）"
-            ctx.logger.error(f"[DSHBackend] {err}")
-            return SubtaskResult(returncode=127, stderr=err, sandbox_type="dsh",
-                                 backend_time=time.time() - start)
-
+        # 优先本地 dsh CLI：npx 钉包 0.1.2-rc.1 在 2026-10-21 起秒退 rc=1/0 token
+        # （0.2.0-rc.2 生态漂移，见 spec §8 重跑 #2/#3）；本地 ≥0.2.0 用法为
+        # `dsh headless "<task>"`（--profile 可省，位置参数即 profile 名）。
+        dsh_bin = self._local_bin()
+        if dsh_bin:
+            cmd = [dsh_bin, "headless", ctx.task_md]
+        else:
+            if not shutil.which("npx"):
+                err = "npx not found on PATH（dsh 需要 Node.js，见 stage13-b8 评估）"
+                ctx.logger.error(f"[DSHBackend] {err}")
+                return SubtaskResult(returncode=127, stderr=err, sandbox_type="dsh",
+                                     backend_time=time.time() - start)
+            cmd = ["npx", "-y", DSH_PACKAGE, "--profile", "headless", ctx.task_md]
         readonly = bool(ctx.extra.get("readonly"))
-        cmd = ["npx", "-y", DSH_PACKAGE, "--profile", "headless", ctx.task_md]
         ctx.logger.info(
             f"[DSHBackend] {ctx.sub_id} 启动 dsh "
             f"(profile=headless, readonly={readonly}, model=配置驱动)"

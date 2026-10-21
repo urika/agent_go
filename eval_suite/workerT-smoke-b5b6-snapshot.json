@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "tournament": "smoke-b5b6",
+  "created_at": "2026-10-22T02:24:17",
+  "updated_at": "2026-10-22T02:24:17",
+  "suite": "smoke",
+  "repeat": 1,
+  "bench_parallel": 1,
+  "with_delivery": true,
+  "source_batch_prefix": "workerT-b5b6-20261022",
+  "tasks_dir": "/Users/jinsongwang/workspace/agent_go/eval_suite",
+  "task_files": [
+    "01-add-format-helper.yaml",
+    "02-fix-missing-default.yaml",
+    "03-add-task-priority.yaml",
+    "04-add-error-handling.yaml",
+    "06-implement-done-command.yaml",
+    "13-email-validator.yaml",
+    "18-integration-tests-datapipeline.yaml"
+  ],
+  "fingerprint": "41a8e702de4f6eba1167ec6301a08e13e325867d02f0b4623d5c31e695392dcf",
+  "arms": [
+    {
+      "name": "pi-zai-2",
+      "backend": "pi",
+      "model": "zai-global/glm-5.3-flash",
+      "source_batch": "workerT-b5b6-20261022-pi-zai-2",
+      "output_file": "results_workerT_pi-zai-2-20261022.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-22T02:24:17"
+    },
+    {
+      "name": "opencode-zai-2",
+      "backend": "opencode",
+      "model": "zai-coding-plan/glm-5.3-flash",
+      "source_batch": "workerT-b5b6-20261022-opencode-zai-2",
+      "output_file": "results_workerT_opencode-zai-2-20261022.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-22T02:24:17"
+    },
+    {
+      "name": "dsh-zai-2",
+      "backend": "dsh",
+      "model": "glm-5.3-flash",
+      "source_batch": "workerT-b5b6-20261022-dsh-zai-2",
+      "output_file": "results_workerT_dsh-zai-2-20261022.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-22T02:24:17"
+    }
+  ]
+}

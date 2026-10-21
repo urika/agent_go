@@ -1,8 +1,8 @@
 # agent_go Roadmap：可靠地产出可合并交付物
 
-> 版本：v4.6
-> 更新日期：2026-10-05（未完成事项核账＋落地：Issue 联动（默认关，ADR-015）／看板串行批跑／merge 策略可配置化（D2 半程）／阶段 D 放行门读数入口）
-> 当前阶段：M0-M4、M4.5（模型池化，hard 94.4%）已 `accepted`；本地模型管理 P0（只读管理面）已落地（2026-10-05）；阶段八（诊断数据面）、谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1-W4 已交付；阶段 C C1/C2/C3 + C4 KnowledgeStore A/B smoke 与葬礼回写链路已落地；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已 `accepted（有条件）`（B1-B8 全部落地，Go 套餐评估待额度重置）
+> 版本：v4.7
+> 更新日期：2026-10-15（新增阶段十五「Worker 选型与有界无人值守」：成熟度评估 v1.0 + L2 需求草稿 v0.1，全部 `proposed`；不改现有主链路）
+> 当前阶段：M0-M4、M4.5（模型池化，hard 94.4%）已 `accepted`；本地模型管理 P0（只读管理面）已落地（2026-10-05）；阶段八（诊断数据面）、谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1-W4 已交付；阶段 C C1/C2/C3 + C4 KnowledgeStore A/B smoke 与葬礼回写链路已落地；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已 `accepted（有条件）`（B1-B8 全部落地，Go 套餐评估待额度重置）；**阶段十五「Worker 选型与有界无人值守」`proposed`（2026-10-15，U1–U6）**
 > 产品主线：用户输入一次开发任务，agent_go 最终交付一个可审查、可合并的 PR。
 > 北极星目标：**全自主交付（渐进自治）**——把人工介入从每个环节降到只剩「例外点」，而非追求人类完全不参与。
 > Goal/Loop 调研输入：[archive/reference/research-goal-loop-mechanism-2026-08-08.md](archive/reference/research-goal-loop-mechanism-2026-08-08.md)
@@ -754,6 +754,30 @@ dsh headless 0.1.2-rc.1 无 resume 原语不做）。
 
 **延伸候选（2026-10-05 登记，S-1）：覆盖驱动的 TDD 输入生成**——用"规则+jev"覆盖扫描（覆盖/证据完整度**前瞻可测**；有效性**事后回填**；格位风险待留出表）定位 spec 的欠覆盖维度，作为起草阶段的**注意力分配器**（J-only⇒必须显式可执行测试；双缺⇒补证据/人工裁决、**不进开发**；R-only⇒回归测试钉住）；自身有效性用 A/B 自证（覆盖驱动 vs 均匀生成；**同测试预算**下比 resolved/首过/返工/缺陷逃逸，配对＋McNemar）。前置＝留出表 ≥100 标签＋新 ADR（spec 全文外发面）；概念设计＝[rule-set-pipeline-design-20261005.md](design/rule-set-pipeline-design-20261005.md) §10；需求登记＝O-15。**P0 完成（2026-10-05，v0.3 修正）**：`tools/s1_coverage_audit.py`（13 例）＋[findings](design/s1-coverage-audit-findings-20261005.md)——**缺口效应经同批同模型对照后不成立**（29% vs 29%，OR=0.99，p=0.87；缺口 98% 来自旧批缺 telemetry ⇒ **仪表缺口**）；**成立的是 warning vs passed 的区分度**（同批同模型 +12~37pp）⇒ **S-1 的靶改用 warning 群体**；两伪迹定案、验收覆盖字段从未产出。**下一步＝S-1 A/B**（方法本身验证）。**P0 仪器落地（2026-10-05）**：`tools/s1_spec_scan.py`（缺口清单，7 例）＋`plan_acceptance_coverage` 结构性回退口径（含 `plan_coverage_basis`）；A/B 预注册＝概念设计 §10.1（含 kill 判据）。**起草端接入已落地（2026-10-05）**：`--spec-gaps <缺口清单>`／`spec_test.gaps_file` 把扫描缺口作为**注意力输入**注入验收测试起草 prompt（`load_coverage_gaps` 解析、体量上限 `gaps_max_items`、缺失/无缺口 fail-open 不阻塞）；草稿与冻结 manifest 记录 `coverage_gaps{count,sha256}` 作 A/B 臂标记；仅建议性输入，不改安全门／人审门（ADR-012 四条护栏不变）。
 
+## 7.16 阶段十五：Worker 选型与有界无人值守（proposed，2026-10-15）
+
+目标：把北极星"全自主交付（渐进自治）"推进到 **L2 有界无人值守**——在白名单任务类上无人值守执行，
+人工只保留例外点（Plan 确认 / merge 决策 / 失败审查）。
+
+依据：[Worker 成熟度评估](design/worker-agent-maturity-assessment-20261015.md)（行业一手数据 + 自栈 1762 条
+bench 读数）、[L2 需求草稿 v0.1](design/l2-bounded-unattended-requirements-20261015.md)。
+
+| # | 事项 | 状态 | 说明 |
+|---|---|---|---|
+| U1 | Worker 锦标赛 | **基建已实现（2026-10-21，67 测试全绿+门禁过，spec 8/8 AC）**：codex/openhands backend（默认关）+ `tools/worker_tournament.py`；真机冒烟（2026-10-21 smoke×2 臂）：**管线 PASS（含中断恢复实战）**，能力数据无效（误入共享代理、秒败形态；重跑须代理空闲或直连）；codex 真机冒烟阻塞（shim+无密钥）；重跑 #2（smoke-valid）：B5/B6 直连形态不可达（pi/opencode 的 zai provider 已被并行会话删、无 API key），替代组局 claude-代理臂＝有效（当前本地栈 0/7 真实读数）×dsh 臂＝无效（CLI 0.2.0 破坏）；重跑 #3：zai provider 已恢复（pi 重建+opencode 零配置）——**pi-zai 臂有效：pass 6/7、AD 5/7、Cost/AD $0.0258（首个有效能力读数）**，opencode 臂根因＝CLI 升级参数不兼容。**✅ 2026-10-22 修复闭环＋首轮有效锦标赛（smoke-b5b6 三臂全有效）：opencode-zai AD 7/7·Cost/AD $0.0041 ／ pi-zai 6/7·$0.0249 ／ dsh-zai 5/7·$0.0058**（全直连 z.ai 同门禁；修复＝opencode 去 --pure、dsh 本地二进制+llm-pi-ai 适配器+maxTokens 钳制、--config-file 实装；测试 299 绿）——详见 spec §8 | 同一批真实任务/同一门禁，对比 Claude Code+Opus 5.5（主）vs Codex+GPT-6 Astra（影子）vs OpenHands（自托管 POC）；判据 AD/HI/失败形态/$/pass，**不比 SWE-bench 分** |
+| U2 | 长跑硬化 | `proposed` | durable state + checkpoint/resume；`recover` 语义扩展到长任务窗口 |
+| U3 | 无进展加固 | `proposed` | watchdog v2（轮级 no-progress/重复动作）+ `dup≥3` 合成负反馈 + 工具历史 pin |
+| U4 | 双验证 | `proposed` | 复用 §7.15 Spec-to-Test 的**冻结验收测试**（ADR-012，默认关）作为独立 oracle + 通用 probe 复跑 + 独立复核；`judge != candidate` |
+| U5 | Jev 决策门接入 | `proposed`（需 ADR） | 权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更 |
+| U6 | L2 白名单试点 | `proposed` | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2% |
+
+**变更门禁回答**（§2.2）：①提高 AD？U1–U4 直接作用于交付率与假成功，U6 是产品目标本身。②降低 Cost/AD？
+U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工/失败率？U3/U4/U5 分别治无进展、验证
+误判、权限审批。④真实场景与验收？白名单 3 类 + 每类 ≥30 任务基线 + 需求草稿 §6 门槛。⑤增加复杂度/
+故障面？全部默认关/影子先行；U5 需 ADR；merge 永远是人工例外点。
+
+**边界**：本条不改变 M1–M4 主链路；不承诺开放 feature 开发与无人值守 merge；行业数据口径见评估文档 §7。
+
 ## 8. 扩展能力决策门
 
 以下能力暂不排入固定实施日期，只在 M3 完成后按实验结果决定。
@@ -870,6 +894,8 @@ Goal 分为 Goal Contract、Goal Recommendation、Goal Policy 和 Goal Evidence 
 | 超大模块可维护性 | `executor.py`（~3.1K 行）继续膨胀，改动风险和 review 成本上升 | executor 修复循环拆分已随 B2 完成（backends/dispatch.py）；`web_server.py` 已拆分（2026-09-05 T12：5 模块 + 238 行组合层，行为等价）；executor.py 主体仍挂触发线（>5500 行或单 diff >400 行）；新功能落入新模块而非超大文件（NFR-8） |
 | git 对象库并发共享 | 并发 worktree 共享同一对象库，pack/gc 竞争导致偶发执行失败 | `gc.auto` 已禁用；新并发路径必须评估对象库写竞争（NFR-8） |
 | 文档与代码漂移 | PRD/roadmap/catalog 与实现脱节，决策依据失真 | doc-sync 规则强制（接口变更同步 spec.md、契约变更新增 ADR）；review 时抽查 |
+| worker 供应商锁定/版本漂移 | 换模型即换能力基线，历史对比失效 | 锦标赛保留影子臂；版本变化=重跑基线（G1 版本纪律） |
+| 无人值守越界 | 无门禁自动合并/部署导致生产事故 | merge 永远人工例外点；`delivery.merge_strategy` 不自动触发；P0 即回退（§7.16 U6） |
 
 ## 11. 当前决策
 
@@ -893,6 +919,7 @@ M0 产品契约与指标冻结  ✅ accepted
   -> 阶段 D 自治决策    → 信任指标放行门达标 + B1 决策后
   -> 阶段 E Spec-as-Source  仅试点
   -> 阶段十三 多 Backend 架构  ✅ accepted（有条件，B1-B8 全部落地；Go 套餐评估待额度重置）
+  -> 阶段十五 Worker 选型与有界无人值守  → proposed（U1–U6；入口＝U1 锦标赛）
 ```
 
 下一阶段推进队列（2026-09-05 重排，按优先级）：
@@ -910,8 +937,12 @@ M0 产品契约与指标冻结  ✅ accepted
 7. ~~**ADR-010 阶段 2 启动评估**~~ ✅（2026-09-06，[value-check](design/adr010-phase2-value-check.md)）：opencode/Zen 臂 golden 6×1（$0）产出 3 失败 + 1 重试恢复案例；轨迹在 worker 级失败中提供决定性因果信息（直接促成 ISSUE-58 PWD 泄漏 P1 根因确认与修复），dsh plan_gate_blocked 边界案例证明规划级归因需 TaskEvent 补位——**阶段 2 背书启动，切入面收窄为 TaskEvent 骨架事件**；meta.json 投影化维持双写节奏；新待办：per-attempt 轨迹命名（重试覆盖失败 attempt 轨迹）、bench 目录复用异常待查（两条结果指向 0905 旧任务目录，pass 真实性存疑）。
 8. **jev 失败子任务复核排序试点（已批准·M0 签署完成 2026-10-05）**（2026-10-05）：离线／B 情境／软排序——对冻结批 failed 子任务产出"内容型根因"复核优先级队列＋双通道弃权探针清单，用预注册判据量出能否**超出粗规则**地省人审；需求与冻结清单见 [jev-review-triage-pilot-requirements-20261005](design/jev-review-triage-pilot-requirements-20261005.md)（**v1.1 已冻结**，§16 签署表／§17 开跑手册）。**题面重冻 v1.1（2026-10-05）**：按官方 cookbook batching 落地 **Q3 `ranking_noul` 第二排序器**（同调用发送、同 state 一次发送；仅探索对照不进判据）——①+③ 形态；因 v1.0 无任何 jev 调用发生，重冻不废弃数据；测试 21 例全绿。**M0 签署（2026-10-05）**：owner／消费方＝jinsongwang；PM 确认 τ=0.60、H1、ROI 门槛、时间盒；**suite＝`decision` × `delivery-20260820` 口径**（29 个互异任务；该口径实测 0.34 failed 子任务/次、$0.0094/次——预试 29 次≈$0.3、正式 ~87 次≈$0.9；**排除低失败臂** c4-kv-inj 2%／arm_cloud 0%）；[ADR-013](design/adr/ADR-013-jev-offline-triage-egress.md) 已 **Accepted**。**✅ 薄版工具已落地（2026-10-05）**：`tools/jev_triage.py`（build/check/packets/call/record/analyze/queue；零网络、零 runtime 写入）＋`tests/test_jev_triage.py` **36 例全绿**（含存根 stdio server 端到端与探针判读）；同日补齐 `--label`（盲标＋单条耗时）、`--import-labels`（整批校验/跨轮合并）、**`--probe`**（程序化探针：干净环境复跑最近一轮验证命令 → `probe.jsonl`——与 runtime 同源的沙箱 env／资源上限、执行前过 `_is_safe_verification_command`、副作用模式默认跳过（`--probe-force` 才执行）、`--confirmed` 才执行、结果不进 state；判读 env_or_harness／content／undecidable，另出 `probe_summary.json` 含探针-人一致率＝探索性指标）、`--call` IPC 健壮性与完整性门集合比对；真实产物冒烟通过（存活 task_dir 批：正确识别 2 条 failed、2 个 task_dir 已清，`--check` 按设计拒绝退化样本）。**预试批首跑中止（2026-10-05，根因＝共享代理争用）**：16:49 启动（decision × repeat 1、`claude-sonnet-4-6`＋`--with-delivery`、parallel 2），至 17:05 仅完成 2/29 且**两条均 timeout（0 条可入池 failed 子任务）**；诊断＝代理（llama.cpp `anthropic_proxy.py` :4000）被并发占用（swe-eval 会话自 14:47 起运行，17 点后代理请求**全部 499**、单请求 **253–297s**），计划调用被拖至超时。本批产出：2 条结果记录（1 通过但计费 $0.22、1 计划期超时）、成本 ≈$0.22、**池零样本**。**重跑条件**：代理空闲（单请求延迟恢复到秒级）后重跑同一命令；批间注意与 swe-eval 不共享代理时段。**核账（2026-10-05 20:5x 实测）**：条件**未满足**——swe-eval 仍在跑（`run_agent.py` 91583 ＋ `claude -p` worker 91629 ＋ `batch_sentinel.py` 95360）；代理 `/api/status` 虽 200/0.5s（元数据端点），但 `/metrics` 近 96 次请求中 **67 次 499**（客户端取消）＝争用特征仍在 ⇒ 继续等其结束再跑预试批（S-1 A/B 同因受阻）。**下一步**：重跑预试批 → M0.5 四件事门（H6／靶方差／对齐／粗规则选择性）。**标注**＝程序化探针（干净环境复跑验证命令）＋LLM 预标注（本地模型优先）＋人工终审三层，真值仍是人，人工 4.5–10 人时（探针与人工标注链已落地；**LLM 预标注 `prelabels.jsonl` 未实现**，选型＝O-13）。**边界**：不进 runtime／verdict／AC，不新增运行时依赖。**第二阶段（O-12，Go/Conditional 后议）**：①数据闭环三件——回包 `model` 版本记录、复核 `outcome` 回写、跨轮 `labels.jsonl`（需求文档 §6.2/§7）；②规则收敛——非机械耦合子集上的特征/规则挖掘（只许人工标签输入，jev 仅作"规则不够用"的指针；多轮累积 ≥100 条带标签后开轮；留出验证）；③落地出口 ADR（新规则若进 review/信号面属边界变更，须单开）。
 
-**等外部窗口（到点触发，不占当前排期）**：
+9. **阶段十五入口 U1：Worker 锦标赛（proposed，2026-10-15）**：用现有 `eval bench` 在同一批真实任务、
+   同一门禁下对比主/影子/自托管 worker（判据 AD/HI/失败形态/$/pass，**不比 SWE-bench 分**）；
+   结果直接决定 L2 试点 worker 选型。需求与门槛见 [L2 需求草稿](design/l2-bounded-unattended-requirements-20261015.md)，
+   行业与自栈证据见 [Worker 成熟度评估](design/worker-agent-maturity-assessment-20261015.md)。
 
+**等外部窗口（到点触发，不占当前排期）**：
 - Go 套餐额度重置（~09-15）后评估 opencode qwen3.8 臂。**核账（2026-10-05）**：窗口已过，`eval_suite/` 中仍无 qwen3.8 臂记录 ⇒ 该项**到点未执行**，现可直接提上（前置＝额度/环境，与 swe-eval 批期错开）。
 - 阶段 D 放行评估：A1 口径已修（ISSUE-54 ✅），剩余为**纯样本积累**（≥10 review 决策 + 失败样本），靠真实任务运行自然达成，不刻意刷样本。**核账（2026-10-05 实测）**：窗口内**真实任务 n=0**（`~/.agent_go` 现存 11 个 `task-*` 全为 fixture/eval_suite 任务）⇒ `review_modification_rate`/`recurrence_visibility_rate`/`blind_spot_hit_rate` 三指标**均无数据**，门未动；样本只能靠真实使用积累，**不得用 bench 数据顶替**（`trust` 默认已排除 bench，`--all` 仅供诊断）。
 - zcode 官方独立 CLI 发布后迁移（zai-org/feedback#444）。

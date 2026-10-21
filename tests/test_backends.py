@@ -726,7 +726,9 @@ class TestOpenCodeBackend:
              patch("agent_go.backends.opencode_backend.subprocess.Popen", return_value=proc) as mock_popen:
             res = OpenCodeBackend().run(self._ctx(tmp_path, null_logger, progress=False))
         cmd = mock_popen.call_args.args[0]
-        assert cmd[:6] == ["/usr/local/bin/opencode", "run", "--format", "json", "--auto", "--pure"]
+        # --pure 已随 opencode v2.0.32 移除（2026-10-22 适配，见 dsh/opencode CLI 漂移记录）
+        assert cmd[:5] == ["/usr/local/bin/opencode", "run", "--format", "json", "--auto"]
+        assert "--pure" not in cmd
         assert cmd[-1].startswith("# 任务")
         assert res.returncode == 0
         assert res.sandbox_type == "opencode"
@@ -1247,7 +1249,7 @@ class TestDSHBackend:
         defaults.update(kw)
         return BackendContext(**defaults)
 
-    def _run(self, tmp_path, null_logger, proc, sessions_root=None, **kw):
+    def _run(self, tmp_path, null_logger, proc, sessions_root=None, dsh_bin="", **kw):
         import shutil as _sh
         import subprocess as _sp
         import agent_go.backends.dsh_backend as db
@@ -1256,14 +1258,20 @@ class TestDSHBackend:
         real_which = _sh.which
         real_popen = _sp.Popen
         npx_calls = []
+        # dsh_bin="" → 模拟无本地 dsh CLI（走 npx 钉包回退）；非空 → 本地二进制路径
+        first_tokens = {"npx"}
+        if dsh_bin:
+            first_tokens.add(dsh_bin)
 
         def _which(name):
+            if name == "dsh":
+                return dsh_bin or None
             return "/usr/local/bin/npx" if name == "npx" else real_which(name)
 
-        # 选择性分发：仅 dsh 的 npx 调用返回 mock；zstd -dc（subprocess.run 内部
+        # 选择性分发：仅 dsh 相关调用返回 mock；zstd -dc（subprocess.run 内部
         # 也走 Popen）透传真实实现——dsh 计量/轨迹依赖真实解压。
         def _popen_dispatch(cmd, *a, **k):
-            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] in first_tokens:
                 npx_calls.append({"args": (cmd,) + a, "kwargs": k})
                 return proc
             return real_popen(cmd, *a, **k)
@@ -1273,6 +1281,17 @@ class TestDSHBackend:
              patch("agent_go.backends.dsh_backend.subprocess.Popen", new=_popen_dispatch):
             res = db.DSHBackend().run(self._ctx(tmp_path, null_logger, progress=False, **kw))
         return res, npx_calls[0] if npx_calls else None
+
+    def test_local_bin_preferred_over_npx(self, tmp_path, null_logger):
+        """本地 dsh ≥0.2.0 优先：`dsh headless "<task>"`，不再走 npx 钉包。"""
+        res, call = self._run(tmp_path, null_logger, _mock_popen(stdout="全部完成"),
+                              dsh_bin="/Users/fake/.local/bin/dsh")
+        cmd = call["args"][0]
+        assert cmd[0] == "/Users/fake/.local/bin/dsh"
+        assert cmd[1] == "headless"
+        assert cmd[-1].startswith("# 任务")
+        assert call["kwargs"]["env"]["DSH_PERMISSION_MODE"] == "danger-full-access"
+        assert res.returncode == 0
 
     def test_command_construction_and_env(self, tmp_path, null_logger):
         from agent_go.backends.dsh_backend import DSH_PACKAGE
@@ -1335,18 +1354,27 @@ class TestDSHBackend:
 
     def test_available_both_branches(self, tmp_path, null_logger):
         import agent_go.backends.dsh_backend as db
+
+        def _which(dsh="", npx="/usr/local/bin/npx"):
+            return lambda name: {"dsh": dsh, "npx": npx}.get(name)
+
         settings = tmp_path / "settings.yaml"
         settings.write_text("providers: {}")
-        with patch.object(db, "DSH_USER_SETTINGS", settings), \
-             patch("agent_go.backends.dsh_backend.shutil.which", return_value="/usr/local/bin/npx"):
+        # 本地 dsh CLI 存在 → 可用（无需 npx/settings）
+        with patch("agent_go.backends.dsh_backend.shutil.which",
+                   side_effect=_which(dsh="/usr/local/bin/dsh", npx="")):
             assert db.DSHBackend.available() is True
-        # npx 缺失 → 不可用
+        # 无本地 CLI：npx + settings → 可用
         with patch.object(db, "DSH_USER_SETTINGS", settings), \
-             patch("agent_go.backends.dsh_backend.shutil.which", return_value=None):
+             patch("agent_go.backends.dsh_backend.shutil.which", side_effect=_which()):
+            assert db.DSHBackend.available() is True
+        # 无本地 CLI 且 npx 缺失 → 不可用
+        with patch.object(db, "DSH_USER_SETTINGS", settings), \
+             patch("agent_go.backends.dsh_backend.shutil.which", side_effect=_which(npx="")):
             assert db.DSHBackend.available() is False
-        # settings.yaml 缺失 → 不可用
+        # 无本地 CLI 且 settings.yaml 缺失 → 不可用
         with patch.object(db, "DSH_USER_SETTINGS", tmp_path / "missing.yaml"), \
-             patch("agent_go.backends.dsh_backend.shutil.which", return_value="/usr/local/bin/npx"):
+             patch("agent_go.backends.dsh_backend.shutil.which", side_effect=_which()):
             assert db.DSHBackend.available() is False
 
     def test_project_key_encoding(self):

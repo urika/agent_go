@@ -1,7 +1,7 @@
 """agent_go Worker Backend 包。
 
 提供标准 BaseBackend 接口、BackendRegistry 注册表，
-以及 Claude Code / AgentLoop / pi / opencode / zcode / dsh 的实现。
+以及 Claude Code / AgentLoop / pi / opencode / zcode / dsh / codex / openhands 的实现。
 """
 
 from .base import BackendContext, BaseBackend, SubtaskResult
@@ -15,6 +15,8 @@ from .pi_backend import PiBackend
 from .opencode_backend import OpenCodeBackend
 from .zcode_backend import ZCodeBackend
 from .dsh_backend import DSHBackend
+from .codex_backend import CodexBackend
+from .openhands_backend import OpenHandsBackend
 
 __all__ = [
     "BackendContext",
@@ -30,4 +32,6 @@ __all__ = [
     "OpenCodeBackend",
     "ZCodeBackend",
     "DSHBackend",
+    "CodexBackend",
+    "OpenHandsBackend",
 ]

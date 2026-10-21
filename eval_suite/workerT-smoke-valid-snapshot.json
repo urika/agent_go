@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tournament": "smoke-valid",
+  "created_at": "2026-10-21T23:34:41",
+  "updated_at": "2026-10-21T23:34:41",
+  "suite": "smoke",
+  "repeat": 1,
+  "bench_parallel": 1,
+  "with_delivery": true,
+  "source_batch_prefix": "workerT-valid-20261021",
+  "tasks_dir": "/Users/jinsongwang/workspace/agent_go/eval_suite",
+  "task_files": [
+    "01-add-format-helper.yaml",
+    "02-fix-missing-default.yaml",
+    "03-add-task-priority.yaml",
+    "04-add-error-handling.yaml",
+    "06-implement-done-command.yaml",
+    "13-email-validator.yaml",
+    "18-integration-tests-datapipeline.yaml"
+  ],
+  "fingerprint": "41a8e702de4f6eba1167ec6301a08e13e325867d02f0b4623d5c31e695392dcf",
+  "arms": [
+    {
+      "name": "claude-proxy",
+      "backend": "claude",
+      "model": "claude-sonnet-4-6",
+      "source_batch": "workerT-valid-20261021-claude-proxy",
+      "output_file": "results_workerT_claude-proxy-20261021.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-21T23:34:41"
+    },
+    {
+      "name": "dsh-zai",
+      "backend": "dsh",
+      "model": "glm-5.3-flash",
+      "source_batch": "workerT-valid-20261021-dsh-zai",
+      "output_file": "results_workerT_dsh-zai-20261021.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-21T23:34:41"
+    }
+  ]
+}

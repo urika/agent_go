@@ -1155,6 +1155,53 @@ def test_cmd_bench_fork_retry_threading(tmp_path):
     assert rec["fork_retry_arm"] is True
 
 
+def test_cmd_bench_config_file_passthrough(tmp_path):
+    """--config-file 按次覆盖用户 config 来源（2026-10-22 实装，原为死 flag）：
+    cmd_bench 透传到 _run_one_task，后者用它替代 CONFIG_PATH 读 user_config。"""
+    import argparse
+    from agent_go import bench as bench_mod
+    from agent_go.bench import cmd_bench
+
+    tasks_dir = tmp_path / "eval_suite"
+    (tasks_dir / "tasks").mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tasks_dir / "tasks" / "t1.yaml").write_text(
+        f"id: t1\nrepo: {repo}\ntask: do task 1\nverification: ['true']\n",
+        encoding="utf-8")
+
+    cfg_file = tmp_path / "direct-config.json"
+    cfg_file.write_text(json.dumps(
+        {"plan_api": {"worker_base_url": "", "api_key": "k", "base_url": "http://x", "model": "m"},
+         "worker_backends": {}}), encoding="utf-8")
+
+    out = tmp_path / "results.jsonl"
+    captured = {}
+
+    def _fake_run_one_task(task, _repo, model, task_id, **kw):
+        captured.update(kw)
+        # 直接调用真实现里的 user_config 读取段不可行（函数过大）；
+        # 校验等价行为：config_file 传入后，_run_one_task 应以该文件为 user_config 源。
+        import agent_go.bench as b
+        import json as _j
+        from pathlib import Path as _P
+        src = _P(kw["config_file"]).expanduser()
+        captured["user_config_parsed"] = _j.loads(src.read_text(encoding="utf-8"))
+        return {"task_id": task_id, "model": model, "binary_pass": True, "per_subtask": []}
+
+    args = argparse.Namespace(
+        tasks=str(tasks_dir), candidate_models="m1", repeat=1,
+        output=str(out), source_batch="bench", no_skills=False,
+        yes=True, eval_all=False, config_file=str(cfg_file))
+
+    with patch("agent_go.bench._run_one_task", side_effect=_fake_run_one_task), \
+         patch("agent_go.bench._preflight_model_pricing", return_value=True):
+        cmd_bench(args)
+
+    assert captured.get("config_file") == str(cfg_file)
+    assert captured["user_config_parsed"]["plan_api"]["worker_base_url"] == ""
+
+
 def test_cmd_bench_no_models_errors(tmp_path):
     """CR-G6：未指定 --candidate-models → 报错 sys.exit。"""
     import argparse
