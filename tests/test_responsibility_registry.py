@@ -1,4 +1,4 @@
-"""测试 responsibility_registry.py — ENT-2 责任注册表首切片（ADR-017）。
+"""测试 responsibility_registry.py — ENT-2 责任注册表（ADR-017）。
 
 覆盖：
   1. build_registry_entry 四元组 + 上下文（ts / contract="v1"）
@@ -8,6 +8,10 @@
   5. executor spawn 接线：run_subtask 后 events.jsonl 含 agent_spawn 登记条目
      （mock 风格对齐 tests/test_executor.py 单子任务用例）
   6. 登记失败 fail-open：结果 dict 标 registry_missing=True，不抛
+  7. ADR-017 决策 5 批次 2 覆盖面：planner spawn（api.generate_plan）、
+     verify 修复重试 spawn（executor._verify_changes fix 调用点）、
+     mcp 消费路径（tests/test_mcp_client.py TestMCPClientPoolRegistry）——
+     每个 spawn 点一处同步登记，无任务上下文跳过
 """
 
 import json
@@ -271,8 +275,193 @@ class TestExecutorSpawnRegistration:
 
         from agent_go.executor import run_subtask
         result = run_subtask("test-task", basic_subtask, temp_repo, task_dir,
-                             logger, headless=True)
+                    logger, headless=True)
 
         mock_log_reg.assert_called_once()
         assert result["registry_missing"] is True
         assert result["status"] in ("completed", "no_changes", "failed")
+
+
+# ═══════════════════════════════════════════════════════════════
+# ADR-017 决策 5 批次 2：planner spawn（api.generate_plan）
+# ═══════════════════════════════════════════════════════════════
+
+class TestPlannerSpawnRegistration:
+    """planner spawn 同步登记：sub_id=planner、permission_ref=plan_api:routing-rule、
+    escalation_path=plan_confirm（人类例外点）；任务上下文取 config 私有键。"""
+
+    _PLAN_JSON = '{"overview": "t", "steps": [], "dependencies": {}}'
+
+    def _config(self, task_dir=None, with_context=True):
+        cfg = {
+            "plan_api": {"api_key": "sk-test", "provider": "anthropic",
+                         "base_url": "https://api.anthropic.com/v1/messages",
+                         "model": "plan-model-x", "max_tokens": 100, "temperature": 0},
+            "_initiator": "web:admin",
+        }
+        if with_context and task_dir is not None:
+            cfg["_task_id"] = "task-plan-1"
+            cfg["_metering_path"] = str(task_dir / "metering.jsonl")
+        return cfg
+
+    def _generate(self, config, logger, repo):
+        from agent_go.api import generate_plan
+        with patch("agent_go.api.get_cache_key", return_value="k"), \
+             patch("agent_go.api.load_cached_plan", return_value=None), \
+             patch("agent_go.api.analyze_project", return_value="f.py"), \
+             patch("agent_go.api.get_git_info",
+                   return_value={"remote": "", "branch": "", "commit": ""}), \
+             patch("agent_go.api.get_resource_map",
+                   return_value={"directories": [], "key_files": []}), \
+             patch("agent_go.api.repo_health_signal", return_value="ok"), \
+             patch("agent_go.api.list_skills", return_value=[]), \
+             patch("agent_go.api.load_role_skill_map", return_value={}), \
+             patch("agent_go.api.call_api", return_value=self._PLAN_JSON) as mock_call:
+            plan = generate_plan("任务", repo, config, logger, no_cache=True)
+        return plan, mock_call
+
+    def test_planner_spawn_registered_before_api_call(self, temp_repo, task_dir, logger):
+        """plan API 调用前同步登记一条 agent_spawn（sub_id=planner，终点=plan_confirm）。"""
+        from agent_go.api import generate_plan  # noqa: F401 - 确认可导入
+
+        plan, mock_call = self._generate(self._config(task_dir), logger, temp_repo)
+        assert mock_call.call_count == 1 and plan["overview"] == "t"
+
+        entries = load_registry(task_dir)
+        assert [e["subtask_id"] for e in entries] == ["planner"]
+        entry = entries[0]
+        assert entry["task_id"] == "task-plan-1"
+        assert entry["registry"]["initiator"] == "web:admin"
+        assert entry["registry"]["domain"] == "task-plan-1"
+        assert entry["registry"]["permission_ref"] == "plan_api:routing-rule"
+        assert entry["registry"]["escalation_path"] == "plan_confirm"
+        assert entry["backend"] == "plan_api" and entry["model"] == "plan-model-x"
+        assert entry["contract"] == "v1"
+        # planner 登记的责任链合规（终点 = plan 确认例外点）
+        assert validate_chain(entries) == []
+
+    def test_planner_registration_skipped_without_task_context(self, temp_repo, logger):
+        """任务外调用（无 _task_id/_metering_path）→ 不登记、不造全局文件、不阻断。"""
+        with patch("agent_go.api.log_registry_event") as mock_log:
+            plan, mock_call = self._generate(self._config(with_context=False), logger, temp_repo)
+        mock_log.assert_not_called()
+        assert mock_call.call_count == 1 and plan["overview"] == "t"
+
+    def test_planner_registration_skipped_when_task_dir_missing(self, temp_repo, logger, tmp_path):
+        """私有键存在但任务目录不存在（异常上下文）→ 跳过，不创建目录。"""
+        cfg = {
+            "plan_api": self._config()["plan_api"],
+            "_task_id": "task-never-created",
+        }
+        with patch("agent_go.api.log_registry_event") as mock_log:
+            self._generate(cfg, logger, temp_repo)
+        mock_log.assert_not_called()
+        assert not (tmp_path / "task-never-created").exists()
+
+
+# ═══════════════════════════════════════════════════════════════
+# ADR-017 决策 5 批次 2：verify 修复重试 spawn（executor._verify_changes）
+# ═══════════════════════════════════════════════════════════════
+
+class TestVerifyRepairSpawnRegistration:
+    """verify 修复重试 spawn 同步登记：按 attempt 一条（sub_id={sub}#repair-{attempt}）。"""
+
+    _SUBTASK_TPL = {
+        "id": "sub-1", "title": "基础任务", "description": "执行操作",
+        "verification": "pytest tests/",
+        "risks": [], "depends_on": [], "skills": [], "agent_type": "developer",
+        "agent_prompt": "work",
+    }
+
+    @staticmethod
+    def _git_mock_always_fail():
+        """git 操作成功、验证命令始终失败（驱动修复重试循环；对齐 test_executor.py）。"""
+        def _run(cmd, **kw):
+            cmd_str = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
+            if "status" in cmd_str and "--porcelain" in cmd_str:
+                return MagicMock(returncode=0, stdout=" M main.py\n", stderr="")
+            if "diff" in cmd_str and "--stat" in cmd_str:
+                return MagicMock(returncode=0, stdout="1 file changed", stderr="")
+            if any(g in cmd_str for g in ["git add", "git commit", "git tag"]):
+                return MagicMock(returncode=0, stdout="", stderr="")
+            if "pytest" in cmd_str:
+                return MagicMock(returncode=1, stdout="", stderr="test output")
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return _run
+
+    def test_repair_registered_once_per_attempt(self, temp_repo, task_dir, logger):
+        """始终失败 → max_retries=2 → 恰好两条登记（#repair-1 / #repair-2）。"""
+        from threading import Lock
+        from agent_go.executor import _verify_changes
+
+        with patch("subprocess.run", side_effect=self._git_mock_always_fail()), \
+             patch("agent_go.backends.claude_backend._run_headless") as mock_fix:
+            mock_fix.return_value = MagicMock(returncode=0)
+            result = _verify_changes(
+                "task-1", "sub-1", dict(self._SUBTASK_TPL), temp_repo, headless=True,
+                task_md="# Task", env={}, tag_name="task-1/sub-1",
+                active_pids=set(), active_pids_lock=Lock(), logger=logger,
+                task_dir=task_dir,
+                config={"verification": {"max_retries": 2}, "evaluator": {"enabled": False}},
+            )
+
+        assert result["verify_ok"] is False and result["retry_count"] == 2
+        entries = load_registry(task_dir)
+        # 事件量控制：同一 attempt 一条（run_repair 调用 N 次 = 登记恰好 N 条）
+        assert [e["subtask_id"] for e in entries] == ["sub-1#repair-1", "sub-1#repair-2"]
+        for entry in entries:
+            assert entry["task_id"] == "task-1"
+            assert entry["registry"]["domain"] == "task-1"
+            assert entry["registry"]["permission_ref"] == "verify:allowlist"
+            assert entry["registry"]["escalation_path"] == "failure_review"
+            assert entry["registry"]["initiator"] == "cli"
+            assert entry["backend"] and entry["contract"] == "v1"
+        assert validate_chain(entries) == []
+
+    def test_repair_uses_config_initiator(self, temp_repo, task_dir, logger):
+        """修复登记 initiator 沿用 config._initiator（与 run_subtask P0 登记同源）。"""
+        from threading import Lock
+        from agent_go.executor import _verify_changes
+
+        cfg = {"verification": {"max_retries": 1}, "evaluator": {"enabled": False},
+               "_initiator": "web:admin"}
+        with patch("subprocess.run", side_effect=self._git_mock_always_fail()), \
+             patch("agent_go.backends.claude_backend._run_headless") as mock_fix:
+            mock_fix.return_value = MagicMock(returncode=0)
+            _verify_changes(
+                "task-1", "sub-1", dict(self._SUBTASK_TPL), temp_repo, headless=True,
+                task_md="# Task", env={}, tag_name="task-1/sub-1",
+                active_pids=set(), active_pids_lock=Lock(), logger=logger,
+                task_dir=task_dir, config=cfg,
+            )
+
+        entries = load_registry(task_dir)
+        assert [e["subtask_id"] for e in entries] == ["sub-1#repair-1"]
+        assert entries[0]["registry"]["initiator"] == "web:admin"
+
+    def test_repair_first_pass_no_registration(self, temp_repo, task_dir, logger):
+        """首次验证通过（无修复 spawn）→ 无修复登记。"""
+        from threading import Lock
+        from agent_go.executor import _verify_changes
+
+        def _run(cmd, **kw):
+            cmd_str = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
+            if "status" in cmd_str and "--porcelain" in cmd_str:
+                return MagicMock(returncode=0, stdout=" M main.py\n", stderr="")
+            if "diff" in cmd_str and "--stat" in cmd_str:
+                return MagicMock(returncode=0, stdout="1 file changed", stderr="")
+            if any(g in cmd_str for g in ["git add", "git commit", "git tag"]):
+                return MagicMock(returncode=0, stdout="", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=_run):
+            result = _verify_changes(
+                "task-1", "sub-1", dict(self._SUBTASK_TPL), temp_repo, headless=True,
+                task_md="# Task", env={}, tag_name="task-1/sub-1",
+                active_pids=set(), active_pids_lock=Lock(), logger=logger,
+                task_dir=task_dir,
+                config={"verification": {"max_retries": 2}, "evaluator": {"enabled": False}},
+            )
+
+        assert result["verify_ok"] is True and result["retry_count"] == 0
+        assert load_registry(task_dir) == []

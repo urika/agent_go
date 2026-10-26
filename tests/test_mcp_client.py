@@ -675,3 +675,98 @@ class TestMCPClientProxy:
         tools = pool.tool_definitions()
         assert [t["name"] for t in tools] == [f"{_TOOL_PREFIX}excel__read_sheet"]
         pool.stop_all()
+
+
+# ═══════════════════════════════════════════════════════════════
+# ENT-2 责任登记（ADR-017 决策 5 批次 2）：mcp 消费路径按 server-session 登记
+# ═══════════════════════════════════════════════════════════════
+
+class TestMCPClientPoolRegistry:
+    """spawn = Popen server 进程：每个成功连接恰好登记一条 agent_spawn；
+    工具调用不重复登记（高频会淹账本）；无任务上下文跳过（不造全局文件）。"""
+
+    @patch("subprocess.Popen")
+    def test_session_registered_once_tool_calls_dont_duplicate(self, mock_popen, tmp_path):
+        """server-session 登记一条；后续 dispatch 不再登记。"""
+        from agent_go.responsibility_registry import load_registry, validate_chain
+
+        task_dir = tmp_path / "task-mcp"
+        task_dir.mkdir()
+        proc = _mock_proc_with_responses([
+            _init_response(1),
+            _tools_list_response(2, [{"name": "read_sheet"}]),
+            _tool_call_response(3, {"content": [{"type": "text", "text": "r"}]}),
+        ])
+        mock_popen.return_value = proc
+
+        pool = MCPClientPool({"excel": {"command": "uvx", "args": []}},
+                             task_dir=task_dir, task_id="task-mcp", initiator="web:admin")
+        pool.start_all()
+
+        entries = load_registry(task_dir)
+        assert [e["subtask_id"] for e in entries] == ["mcp:excel"]
+        entry = entries[0]
+        assert entry["task_id"] == "task-mcp"
+        assert entry["registry"]["initiator"] == "web:admin"
+        assert entry["registry"]["domain"] == "mcp:excel"
+        assert entry["registry"]["permission_ref"] == "mcp:allowlist"
+        assert entry["registry"]["escalation_path"] == "failure_review"
+        assert entry["backend"] == "uvx" and entry["contract"] == "v1"
+        assert validate_chain(entries) == []
+
+        # 工具调用不重复登记（server-session 粒度，非 per-call）
+        assert pool.dispatch(f"{_TOOL_PREFIX}excel__read_sheet", {})["success"] is True
+        assert len(load_registry(task_dir)) == 1
+        pool.stop_all()
+
+    @patch("subprocess.Popen")
+    def test_multi_server_one_entry_each(self, mock_popen, tmp_path):
+        """多 server 各登记一条（每个 server-session 一条）。"""
+        from agent_go.responsibility_registry import load_registry
+
+        task_dir = tmp_path / "task-mcp2"
+        task_dir.mkdir()
+        proc1 = _mock_proc_with_responses([_init_response(1), _tools_list_response(2, [{"name": "t"}])])
+        proc2 = _mock_proc_with_responses([_init_response(1), _tools_list_response(2, [{"name": "t"}])])
+        mock_popen.side_effect = [proc1, proc2]
+
+        pool = MCPClientPool({"s1": {"command": "x", "args": []},
+                              "s2": {"command": "y", "args": []}},
+                             task_dir=task_dir, task_id="task-mcp2")
+        pool.start_all()
+        assert len(pool._servers) == 2
+
+        entries = load_registry(task_dir)
+        assert sorted(e["subtask_id"] for e in entries) == ["mcp:s1", "mcp:s2"]
+        pool.stop_all()
+
+    @patch("subprocess.Popen")
+    def test_failed_server_not_registered(self, mock_popen, tmp_path):
+        """连接失败的 server 无 spawn 成功 → 不登记（只登记成功入池的 session）。"""
+        from agent_go.responsibility_registry import load_registry
+
+        task_dir = tmp_path / "task-mcp3"
+        task_dir.mkdir()
+        good = _mock_proc_with_responses([_init_response(1), _tools_list_response(2, [{"name": "t"}])])
+        mock_popen.side_effect = [OSError("command not found"), good]
+
+        pool = MCPClientPool({"broken": {"command": "nope"}, "good": {"command": "x"}},
+                             task_dir=task_dir, task_id="task-mcp3")
+        pool.start_all()
+
+        entries = load_registry(task_dir)
+        assert [e["subtask_id"] for e in entries] == ["mcp:good"]
+        pool.stop_all()
+
+    @patch("subprocess.Popen")
+    def test_off_task_pool_skips_registration(self, mock_popen):
+        """任务外启动（无 task_dir，如 bench/独立调用）→ debug 跳过，不造全局文件。"""
+        proc = _mock_proc_with_responses([_init_response(1), _tools_list_response(2, [{"name": "t"}])])
+        mock_popen.return_value = proc
+
+        with patch("agent_go.mcp_client.log_registry_event") as mock_log:
+            pool = MCPClientPool({"s": {"command": "x", "args": []}})
+            pool.start_all()
+        mock_log.assert_not_called()
+        assert "s" in pool._servers  # 跳过登记不影响连接入池
+        pool.stop_all()

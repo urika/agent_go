@@ -30,6 +30,7 @@ from .web_data import (
     api_bench_result_files,
     api_bench_results,
     api_bench_review,
+    api_catalog,
     api_config,
     api_config_diff,
     api_cost,
@@ -40,6 +41,7 @@ from .web_data import (
     api_health,
     api_insight_report,
     api_insights,
+    api_knowledge,
     api_local_tco,
     api_merge_preview,
     api_metering,
@@ -58,6 +60,7 @@ from .web_data import (
     api_task_report,
     api_task_review,
     api_tasks,
+    api_task_registry,
     api_trajectory,
     api_worktree_diff,
     api_worktrees,
@@ -211,6 +214,33 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
                 and parts[4] == "decision"):
             return "review.decide"     # 例外点：失败审查决策
         return "write"
+
+    def _request_actor(self, query: str = "") -> str:
+        """当前请求操作者身份（ADR-016 决策 3 → web_audit.actor / decision_log.confirmer）。
+
+        trusted_header 模式：<role>:<identity>（rbac.resolve_identity 结果）；
+        token 模式：token:<hash8>（呈现 token 的 sha256 前 8 位，含 ?token= 查询串
+        兜底，与 _auth_role 的 SSE 兼容同源）；未配置任何 token 的开放模式为 "open"
+        （rbac 语义，与 _op_confirm 的 web:open 同口径）；解析失败（写请求理论上已被
+        _auth_guard 拦截，此处防御）回退 "cli"。
+        """
+        from .web_data import actor_of_token
+        admin = getattr(self.server, "admin_token", None) or ""
+        viewer = getattr(self.server, "viewer_token", None) or ""
+        identity = resolve_identity(
+            self.headers, {"web": {"identity_mode": self._identity_mode()}},
+            admin_token=admin, viewer_token=viewer)
+        if identity is not None:
+            if identity.mode == "trusted_header":
+                return f"{identity.role}:{identity.user}"
+            return identity.user  # token:<hash8> / open
+        token = ""
+        for pair in query.split("&"):
+            if pair.startswith("token="):
+                token = unquote(pair[6:])
+        if token and ((admin and token == admin) or (viewer and token == viewer)):
+            return actor_of_token(token)
+        return "cli"
 
     # ── 工具 ─────────────────────────────────────────────────
 
@@ -531,6 +561,20 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
                     self._reply_json(200, {"pending": json.loads(pf.read_text(encoding="utf-8"))})
                 except (json.JSONDecodeError, OSError):
                     self._reply_json(500, {"error": "pending 文件损坏"})
+                return
+            # ── 阶段十六 UI 配套（只读展示面）：知识 / 责任卡片 / 目录 ──
+            if len(parts) == 2 and parts[1] == "knowledge":
+                self._reply_json(200, api_knowledge())
+                return
+            if len(parts) == 2 and parts[1] == "catalog":
+                self._reply_json(200, api_catalog())
+                return
+            if len(parts) == 4 and parts[1] == "tasks" and parts[3] == "registry":
+                data = api_task_registry(parts[2])
+                if data is None:
+                    self._reply_json(404, {"error": "task not found"})
+                else:
+                    self._reply_json(200, data)
                 return
             if len(parts) == 2 and parts[1] == "events":
                 self._stream_events(query)

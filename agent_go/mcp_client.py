@@ -26,6 +26,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Optional
 
+from .responsibility_registry import build_registry_entry, log_registry_event
+
 __all__ = ["MCPServerConnection", "MCPClientPool", "PROXY_TOOL_NAME", "PROXY_TOOL_DEFINITION"]
 
 logger = logging.getLogger("agent_go.mcp.client")
@@ -290,10 +292,18 @@ class MCPClientPool:
         pool.stop_all()            # pipeline 退出时（finally / 3 个退出点）
     """
 
-    def __init__(self, server_configs: dict):
+    def __init__(self, server_configs: dict, task_dir=None, task_id: str = "",
+                 initiator: str = "cli"):
         self._raw_configs = server_configs or {}
         self._servers: dict[str, MCPServerConnection] = {}
         self._lock = threading.Lock()
+        # ENT-2 责任登记上下文（ADR-017 决策 5，mcp 消费路径）：pipeline 传入所属
+        # 任务的 task_dir/task_id/initiator；连接池在任务外启动（bench/独立调用，
+        # task_dir=None）时 per-server 登记跳过（debug 日志），不造全局文件。
+        self._task_dir = task_dir
+        self._task_id = str(task_id
+                            or (os.path.basename(str(task_dir)) if task_dir else ""))
+        self._initiator = str(initiator or "cli")
 
     def start_all(self) -> None:
         """并发启动所有 enabled server，per-server 失败降级（不抛异常）。"""
@@ -316,6 +326,10 @@ class MCPClientPool:
                 conn = MCPServerConnection(name, spec)
                 conn.start()
                 conn.list_tools()  # 预取工具列表
+                # ENT-2 责任登记（ADR-017 决策 5）：spawn = Popen server 进程——
+                # 按 server-session 在入池前登记一条；工具调用不重复登记（见
+                # _register_spawn）。无任务上下文时内部 debug 跳过。
+                self._register_spawn(name, spec)
                 with self._lock:
                     self._servers[name] = conn
                 return name
@@ -334,6 +348,28 @@ class MCPClientPool:
         connected = list(self._servers.keys())
         if connected:
             logger.info("[mcp] 已连接 %d/%d 个 MCP server", len(connected), len(enabled))
+
+    def _register_spawn(self, server_name: str, spec: dict) -> None:
+        """ENT-2 责任登记（ADR-017 决策 5，mcp 消费路径）：按 server-session 一条。
+
+        - 事件量控制：spawn = Popen server 进程，每个成功连接**恰好登记一条**
+          （start_all 时）；后续 tools/call 高频调用不再登记（每调用一条会淹账本）；
+        - domain=mcp:{server}、permission_ref=mcp 白名单引用（config mcp_servers +
+          tool_filter，登记层只引用不复述）、escalation_path=失败审查例外点；
+        - backend 字段记录实际 spawn 的 server 命令（登记语义 = 派发的进程）；
+        - 无任务上下文（task_dir 未提供，连接池在任务外启动）→ debug 跳过，
+          不造全局文件；fail-open：登记失败仅 warning，不影响连接入池。
+        """
+        if not self._task_dir:
+            logger.debug("[registry] mcp:%s 登记跳过：连接池无任务上下文（task_dir 未提供）",
+                         server_name)
+            return
+        log_registry_event(logger, self._task_dir, build_registry_entry(
+            task_id=self._task_id, subtask_id=f"mcp:{server_name}",
+            initiator=self._initiator, domain=f"mcp:{server_name}",
+            permission_ref="mcp:allowlist", escalation_path="failure_review",
+            backend=str(spec.get("command") or "mcp-server"), model="",
+        ))
 
     def tool_definitions(self) -> list[dict]:
         """合并所有已连接 server 的工具定义（已加 mcp__ 前缀）。"""

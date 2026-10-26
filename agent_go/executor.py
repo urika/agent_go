@@ -2597,6 +2597,26 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                 backend_ctx, task_md=fix_prompt, sub_id=f"{subtask['id']}-fix-{retry_count}",
                 headless=True, progress=False, tag_name="",
                 hard_timeout=retry_timeout)
+            # ENT-2 责任注册表批次 2（ADR-017 决策 5）：verify 修复重试 spawn 同步登记。
+            # 事件量控制：retry_count 每轮循环恰好自增一次 → 同一 attempt 恰好一条
+            # （sub_id 带 #repair-{attempt} 后缀）；同 attempt 内最多一次的 reload/
+            # replan 局部重规划修复共享本条登记的责任头，不单独登记。权限依据 =
+            # 验证命令白名单（utils._is_safe_verification_command，只引用不复述），
+            # 责任链终点 = 失败审查例外点。backend 与 run_repair 内部同一解析器
+            # （resolve_backend_name 纯函数）保持一致。fail-open：登记失败仅
+            # warning（log_registry_event 内），不阻断修复执行。
+            _repair_backend = resolve_backend_name(
+                _fix_bctx.config,
+                {"agent_type": _fix_bctx.agent_type, "difficulty": _fix_bctx.difficulty},
+                _fix_bctx.headless, _is_simple)
+            log_registry_event(logger, task_dir, build_registry_entry(
+                task_id=task_id, subtask_id=f"{sub_id}#repair-{retry_count}",
+                initiator=str(_full_cfg.get("_initiator") or "cli"),
+                domain=task_id,
+                permission_ref="verify:allowlist",
+                escalation_path="failure_review",
+                backend=_repair_backend, model=_fix_bctx.routed_model or "",
+            ))
             emit_event(str(task_dir), "retry", sub_id=subtask["id"],
                        attempt=retry_count + 1, max_retries=max_retries, kind="fix",
                        reason="verification_failed")

@@ -36,7 +36,9 @@ from .web_data import (
     add_note,
     api_insights,
     api_merge_preview,
+    clear_request_actor,
     put_config_field,
+    set_request_actor,
 )
 from .web_kanban import WebKanbanMixin
 
@@ -61,6 +63,7 @@ class WebOpsMixin(WebKanbanMixin):
                         extra_headers: Optional[dict] = None) -> None: ...
         def _auth_guard(self, query: str = "", required: str = "read") -> bool: ...
         def _auth_role(self, query: str = "") -> str: ...
+        def _request_actor(self, query: str = "") -> str: ...
 
     # ── 写操作（M1/R3/R8）：token 鉴权 + JSON body 校验 ─────
 
@@ -72,23 +75,28 @@ class WebOpsMixin(WebKanbanMixin):
             return
         if not self._auth_guard(parsed.query, required="admin"):
             return
+        # ADR-016 决策 3：写路由注入请求操作者（_audit actor / decision_log confirmer 落账）
+        set_request_actor(self._request_actor(parsed.query))
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length > 64 * 1024:
-            self._reply_json(413, {"error": "body too large"})
-            return
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
-        except json.JSONDecodeError:
-            self._reply_json(400, {"error": "invalid JSON body"})
-            return
-        if not isinstance(body, dict):
-            self._reply_json(400, {"error": "JSON body must be an object"})
-            return
-        self._route_write_api(path, body)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > 64 * 1024:
+                self._reply_json(413, {"error": "body too large"})
+                return
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+            except json.JSONDecodeError:
+                self._reply_json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body, dict):
+                self._reply_json(400, {"error": "JSON body must be an object"})
+                return
+            self._route_write_api(path, body)
+        finally:
+            clear_request_actor()
 
     def _route_write_api(self, path: str, body: dict) -> None:
         parts = [p for p in path.split("/") if p]
@@ -555,33 +563,38 @@ class WebOpsMixin(WebKanbanMixin):
             return
         if not self._auth_guard(parsed.query, required="admin"):
             return
+        # ADR-016 决策 3：写路由注入请求操作者（put_config_field → decision_log confirmer）
+        set_request_actor(self._request_actor(parsed.query))
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length > 64 * 1024:
-            self._reply_json(413, {"error": "body too large"})
-            return
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
-        except json.JSONDecodeError:
-            self._reply_json(400, {"error": "invalid JSON body"})
-            return
-        token = getattr(self.server, "admin_token", None) or ""  # type: ignore[attr-defined]
-        if path == "/api/config":
-            field = str(body.get("field") or "")
-            value = body.get("value")
             try:
-                result = put_config_field(field, value)
-            except ProfileError as e:
-                _audit("config.put", {"field": field}, str(e), False, token)
-                self._reply_json(422, {"error": str(e)})
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > 64 * 1024:
+                self._reply_json(413, {"error": "body too large"})
                 return
-            _audit("config.put", {"field": field}, result, True, token)
-            self._reply_json(200, result)
-            return
-        self._reply_json(404, {"error": f"not found: {path}"})
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+            except json.JSONDecodeError:
+                self._reply_json(400, {"error": "invalid JSON body"})
+                return
+            token = getattr(self.server, "admin_token", None) or ""  # type: ignore[attr-defined]
+            if path == "/api/config":
+                field = str(body.get("field") or "")
+                value = body.get("value")
+                try:
+                    result = put_config_field(field, value)
+                except ProfileError as e:
+                    _audit("config.put", {"field": field}, str(e), False, token)
+                    self._reply_json(422, {"error": str(e)})
+                    return
+                _audit("config.put", {"field": field}, result, True, token)
+                self._reply_json(200, result)
+                return
+            self._reply_json(404, {"error": f"not found: {path}"})
+        finally:
+            clear_request_actor()
 
     def do_DELETE(self) -> None:
         """DELETE /api/tasks/<id>  {confirm: true}（R7 单任务清理）。"""
@@ -592,37 +605,42 @@ class WebOpsMixin(WebKanbanMixin):
             return
         if not self._auth_guard(parsed.query, required="admin"):
             return
+        # ADR-016 决策 3：写路由注入请求操作者（_audit actor 落账）
+        set_request_actor(self._request_actor(parsed.query))
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length > 64 * 1024:
-            self._reply_json(413, {"error": "body too large"})
-            return
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
-        except json.JSONDecodeError:
-            self._reply_json(400, {"error": "invalid JSON body"})
-            return
-        parts = [p for p in path.split("/") if p]
-        token = getattr(self.server, "admin_token", None) or ""  # type: ignore[attr-defined]
-        if len(parts) == 3 and parts[1] == "tasks":
-            task_id = parts[2]
-            td = _task_dir(task_id)
-            if td is None:
-                self._reply_json(404, {"error": "task not found"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > 64 * 1024:
+                self._reply_json(413, {"error": "body too large"})
                 return
-            if body.get("confirm") is not True:
-                self._reply_json(400, {"error": "需 confirm: true 二次确认"})
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+            except json.JSONDecodeError:
+                self._reply_json(400, {"error": "invalid JSON body"})
                 return
-            status = _task_status_of(task_id)
-            if status in _RUNNING_STATES or task_runner.is_running(task_id):
-                self._reply_json(409, {"error": f"任务运行中（{status}），先 cancel 再清理"})
+            parts = [p for p in path.split("/") if p]
+            token = getattr(self.server, "admin_token", None) or ""  # type: ignore[attr-defined]
+            if len(parts) == 3 and parts[1] == "tasks":
+                task_id = parts[2]
+                td = _task_dir(task_id)
+                if td is None:
+                    self._reply_json(404, {"error": "task not found"})
+                    return
+                if body.get("confirm") is not True:
+                    self._reply_json(400, {"error": "需 confirm: true 二次确认"})
+                    return
+                status = _task_status_of(task_id)
+                if status in _RUNNING_STATES or task_runner.is_running(task_id):
+                    self._reply_json(409, {"error": f"任务运行中（{status}），先 cancel 再清理"})
+                    return
+                from .cli import clean_task_dirs
+                result = clean_task_dirs([td])
+                _audit("tasks.delete", {"task_id": task_id}, result, True, token)
+                self._reply_json(200, result)
                 return
-            from .cli import clean_task_dirs
-            result = clean_task_dirs([td])
-            _audit("tasks.delete", {"task_id": task_id}, result, True, token)
-            self._reply_json(200, result)
-            return
-        self._reply_json(404, {"error": f"not found: {path}"})
+            self._reply_json(404, {"error": f"not found: {path}"})
+        finally:
+            clear_request_actor()

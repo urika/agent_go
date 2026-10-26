@@ -15,6 +15,7 @@ from .role_skill_map import load_role_skill_map
 from .metrics import estimate_cost
 from .router import resolve_provider, call_with_role
 from .utils import SAFE_VERIFICATION_PREFIXES
+from .responsibility_registry import build_registry_entry, log_registry_event
 from . import diag
 
 logger = logging.getLogger(__name__)
@@ -617,6 +618,37 @@ EXAMPLE (3-step plan):
 
     # ── 角色感知模型路由：Plan 阶段使用 architect → planner 路由 ──
     route = resolve_provider("architect", config)
+
+    # ENT-2 责任注册表批次 2（ADR-017 决策 5）：planner spawn 同步登记——先于 plan
+    # API 调用落盘（sub_id="planner"，权限依据=plan_api 路由规则引用，责任链终点=
+    # plan 确认例外点）。任务上下文从 config 私有键推导（cli 在调用前已写入
+    # _task_id/_metering_path）；任务外调用（eval/bench 等）拿不到任务目录 → debug
+    # 跳过，不造全局文件。fail-open：登记失败仅 warning（log_registry_event 内），
+    # 不阻断 planner。缓存命中路径在上方已提前 return（无 spawn 即无登记）。
+    _planner_reg_dir = None
+    _metering_ref = str(config.get("_metering_path") or "")
+    if _metering_ref:
+        _planner_reg_dir = Path(_metering_ref).parent
+    elif config.get("_task_id"):
+        _planner_reg_dir = AGENT_GO_DIR / str(config["_task_id"])
+    if _planner_reg_dir is not None and Path(_planner_reg_dir).is_dir():
+        if route:
+            _planner_backend = f"{route.primary.provider}:{route.primary.model}"
+            _planner_model = str(route.primary.model or "")
+        else:
+            _planner_backend = "plan_api"
+            _planner_model = str(_resolve_planner_api_cfg(config).get("model", "") or "")
+        log_registry_event(logger, _planner_reg_dir, build_registry_entry(
+            task_id=str(config.get("_task_id") or ""), subtask_id="planner",
+            initiator=str(config.get("_initiator") or "cli"),
+            domain=str(config.get("_task_id") or ""),
+            permission_ref="plan_api:routing-rule",
+            escalation_path="plan_confirm",
+            backend=_planner_backend, model=_planner_model,
+        ))
+    else:
+        logger.debug("[registry] planner 登记跳过：无任务上下文（config 缺 _task_id/_metering_path）")
+
     if route:
         api_key = get_api_key(config)
         logger.info(f"[PLAN] 路由: {route.role} → {route.primary.provider}:{route.primary.model}")

@@ -23,3 +23,4 @@
 - [ADR-017 责任注册表（Accepted 2026-10-27，ENT-2：spawn 同步登记 registry 四元组→events 流；fail-closed 分阶段）](ADR-017-responsibility-registry.md)
 - [ADR-018 Jev 决策门接入（Proposed·设计已冻结，U5：默认关影子先行，本地级联零外发；Accepted 硬前置=M0.5 重跑达标）](ADR-018-jev-decision-gate.md)
 - [ADR-019 Watchdog v2 无进展加固（Implemented，verify_state 契约 v3：streak/tool_history）](ADR-019-watchdog-v2-no-progress.md)
+- [ADR-020 长跑硬化 Durable State（Proposed，U2：波次/attempt 级断点 + recover 长窗口扩展）](ADR-020-long-run-durable-state.md)

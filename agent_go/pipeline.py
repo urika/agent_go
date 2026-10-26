@@ -517,7 +517,11 @@ def _run_pipeline_impl(confirmed: list[dict[str, Any]], repo: Path, task_dir: Pa
     if _mcp_cfg:
         try:
             from .mcp_client import MCPClientPool
-            mcp_pool = MCPClientPool(_mcp_cfg)
+            # ENT-2 责任登记上下文（ADR-017 决策 5）：mcp 消费路径的 server-session
+            # 登记需要任务上下文（task_dir/task_id/initiator）；pool 内拿不到则跳过。
+            mcp_pool = MCPClientPool(
+                _mcp_cfg, task_dir=task_dir, task_id=str(task_id),
+                initiator=str(config.get("_initiator") or "cli"))
             mcp_pool.start_all()
             config["_mcp_pool"] = mcp_pool  # 透传给子任务（agent_loop / subtask）
             _tool_count = len(mcp_pool.tool_definitions())

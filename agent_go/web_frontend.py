@@ -212,6 +212,7 @@ _SPA_HTML = """<!DOCTYPE html>
     <button class="nav-tab" data-view="troubleshoot">🔧 排障</button>
     <button class="nav-tab" data-view="bench">🧪 Bench</button>
     <button class="nav-tab" data-view="insight">🧠 洞察</button>
+    <button class="nav-tab" data-view="knowledge">📚 知识</button>
     <button class="nav-tab" data-view="overview">📊 总览</button>
     <button class="nav-tab" data-view="cost">💰 成本</button>
     <button class="nav-tab" data-view="models">🤖 模型</button>
@@ -405,6 +406,9 @@ function renderTasks() {
     '<option value="">goal 默认（policy 判定）</option>'+
     '<option value="on">goal 开（--goal）</option>'+
     '<option value="off">goal 关（--no-goal）</option></select>'+
+    '<select id="runPack" class="run-input" title="场景包（ENT-7）：Spec 模板 + 配置覆盖 + 验证白名单打包">'+
+    '<option value="">pack 无</option></select>'+
+    '<span id="packHint" class="run-hint"></span>'+
     '<button class="btn primary" id="btnRunStart">🚀 启动任务</button>'+
     '<span id="runMsg" style="margin-left:8px;font-size:12px"></span>'+
     '</div>';
@@ -440,6 +444,20 @@ function renderTasks() {
 function bindRunForm() {
   const btnRun = document.getElementById('btnRunStart');
   if (!btnRun) return;
+  // 场景包下拉（T-B3/ENT-7）：list_packs 数据源（/api/catalog.packs）；
+  // 选中提示「运行时等价 --pack <name>」（本批只做展示面，运行时接线走 CLI --pack）
+  const packSel = document.getElementById('runPack');
+  if (packSel) {
+    loadCatalog().then(cat => {
+      const opts = (cat.packs||[]).map(p =>
+        '<option value="'+esc(p.name)+'">'+esc(p.name)+'（'+esc(p.version||'?')+'，'+esc(p.source)+'）</option>').join('');
+      packSel.innerHTML = '<option value="">pack 无</option>' + opts;
+    });
+    packSel.onchange = () => {
+      const hint = document.getElementById('packHint');
+      if (hint) hint.textContent = packSel.value ? '运行时等价 --pack '+packSel.value : '';
+    };
+  }
   btnRun.onclick = async () => {
     const repo = document.getElementById('runRepo').value.trim();
     const task = document.getElementById('runTask').value.trim();
@@ -658,12 +676,40 @@ async function loadNotes(id, td) {
 }
 
 async function loadExtraPanels(id, td) {
-  // R12 偏差 + R17 worktree 折叠面板（审批台下方）
+  // R12 偏差 + R17 worktree 折叠面板（审批台下方）+ T-A2 责任卡片
   const anchor = td.querySelector('#reviewPanel');
   if (!anchor) return;
   const box = document.createElement('div');
-  box.innerHTML = '<div id="devPanel"></div><div id="wtPanel"></div><div id="accPanel"></div>';
+  box.innerHTML = '<div id="regPanel"></div><div id="devPanel"></div><div id="wtPanel"></div><div id="accPanel"></div>';
   anchor.after(box);
+  // T-A2 责任卡片（ADR-017 agent_spawn 登记）：无登记 → 「P0 前任务无登记」
+  try {
+    const reg = await api('/api/tasks/'+encodeURIComponent(id)+'/registry');
+    const slot = box.querySelector('#regPanel');
+    if (reg && reg.registered) {
+      const vLines = (reg.violations||[]).map(v =>
+        '<div class="h-line" style="color:var(--red)">❌ '+esc(v)+'</div>').join('');
+      const eRows = (reg.entries||[]).map(e =>
+        '<tr><td>'+esc(e.subtask_id)+'</td>'+
+        '<td>'+esc(e.initiator||'—')+'</td>'+
+        '<td>'+esc(e.domain||'—')+'</td>'+
+        '<td style="font-size:11px">'+esc(e.permission_ref||'—')+'</td>'+
+        '<td>'+(e.escalation_hops||[]).map(esc).join(' <span class="dim">→</span> ')+'</td>'+
+        '<td style="font-size:11px">'+esc(e.backend||'—')+' / '+esc(e.model||'—')+'</td></tr>').join('');
+      slot.innerHTML =
+        '<div class="section-title">🧾 责任（ADR-017 登记 '+(reg.entries||[]).length+' 条）'+
+        (reg.chain_ok
+          ? '<span class="tag" style="color:var(--green)">链校验 ✅ 终点为人类例外点</span>'
+          : '<span class="tag" style="color:var(--red)">链校验 ❌</span>')+'</div>'+
+        (vLines ? '<div class="warn-banner">'+vLines+'</div>' : '')+
+        '<table><thead><tr><th>子任务</th><th>发起</th><th>域</th><th>权限依据</th>'+
+        '<th>升级路径</th><th>backend/model</th></tr></thead><tbody>'+eRows+'</tbody></table>';
+    } else if (slot) {
+      slot.innerHTML =
+        '<div class="section-title">🧾 责任</div>'+
+        '<div class="dim" style="font-size:12px">P0 前任务无登记（无 agent_spawn 事件；ADR-017 生效后启动的任务将带责任四元组）</div>';
+    }
+  } catch (e) {}
   try {
     const dv = await api('/api/tasks/'+encodeURIComponent(id)+'/deviation');
     if (dv.total > 0) {
@@ -865,6 +911,18 @@ async function delJSON(path, body) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || ('HTTP '+r.status));
   return data;
+}
+
+// ── 阶段十六：只读目录（角色卡/触发器/连接器/场景包）──────
+// 启动表单 pack 下拉与配置中心扩展共用；配置中心用 force 拉新（治理面保真），
+// 表单用缓存（加载速度优先）。请求失败降级为空目录（页面不因此挂掉）。
+let catalogCache = null;
+async function loadCatalog(force) {
+  if (catalogCache && !force) return catalogCache;
+  try { catalogCache = await api('/api/catalog'); }
+  catch (e) { catalogCache = {agent_types: [], triggers: {configured: false, rules: []},
+                              connectors: {mcp_servers: [], issues: {}, scanners: []}, packs: []}; }
+  return catalogCache;
 }
 
 function renderTaskDetail(d) {
@@ -2055,6 +2113,7 @@ function switchView(name) {
   if (name === 'bench') return loadBench();
   if (name === 'kanban') return loadKanban();
   if (name === 'insight') return loadInsight();
+  if (name === 'knowledge') return loadKnowledge();
   if (name === 'archive') return loadTasks('/api/archive');
   if (name === 'overview') return loadOverview();
   if (name === 'cost') return loadCost();
@@ -2305,6 +2364,46 @@ async function loadConfig() {
     html += '<div class="json-view">'+esc(JSON.stringify(d.role_skill_map, null, 2))+'</div>';
     html += '<div class="kv" style="margin-top:10px"><dt>路径</dt><dd>'+esc(d.role_skill_map_path)+'</dd></div>';
   }
+  // ── 阶段十六 配置中心扩展（只读）：角色卡 / 触发器 / 连接器目录 ──
+  try {
+    const cat = await loadCatalog(true);
+    // T-C6 角色卡清单（list_agent_types：type/description/source）
+    const atRows = (cat.agent_types||[]).map(a =>
+      '<tr><td>'+esc(a.type)+'</td><td>'+esc(a.description||'')+'</td>'+
+      '<td><span class="tag">'+esc(a.source||'')+'</span></td></tr>').join('');
+    html += '<div class="section-title">🗂 角色卡清单（'+(cat.agent_types||[]).length+'）</div>'+
+      (atRows ? '<table><thead><tr><th>type</th><th>描述</th><th>来源</th></tr></thead><tbody>'+atRows+'</tbody></table>'
+              : '<div class="dim" style="font-size:12px">（无角色卡）</div>');
+    // T-C1 触发器规则（只读展示；未配置=关闭）
+    const tg = cat.triggers || {};
+    const tgRows = (tg.rules||[]).map(r =>
+      '<tr><td>'+esc(r.name)+'</td><td>'+esc(r.type)+'</td>'+
+      '<td>'+(r.enabled ? '<span style="color:var(--green)">启用</span>'
+                        : '<span class="dim">停用</span>')+'</td>'+
+      '<td>'+esc(r.kanban_column||'—')+'</td></tr>').join('');
+    html += '<div class="section-title">⚡ 触发器规则（只读'+(tg.configured?'':'，未配置=关闭')+'）</div>'+
+      (tgRows ? '<table><thead><tr><th>规则名</th><th>类型</th><th>enabled</th><th>入列</th></tr></thead><tbody>'+tgRows+'</tbody></table>'
+              : '<div class="dim" style="font-size:12px">未配置 triggers.json —— 事件触发器整体关闭（T-C1 默认关）</div>');
+    // T-C5 连接器目录（同 CLI `agent_go connectors` 数据源）
+    const cn = cat.connectors || {};
+    const iss = cn.issues || {};
+    const mcpRows = (cn.mcp_servers||[]).map(s =>
+      '<tr><td>'+esc(s.name)+'</td>'+
+      '<td>'+(s.enabled ? '✅' : '⏸')+'</td>'+
+      '<td>'+esc(s.scope)+'</td>'+
+      '<td>'+((s.tools||[]).length ? s.tools.map(esc).join(', ') : '<span class="dim">全部</span>')+'</td></tr>').join('');
+    const scRows = (cn.scanners||[]).map(s =>
+      '<tr><td>'+esc(s.name)+'</td>'+
+      '<td>'+(s.blocking ? '<span style="color:var(--yellow)">阻断</span>' : '非阻断')+'</td>'+
+      '<td style="font-family:Menlo,monospace;font-size:11px">'+esc(s.command)+'</td></tr>').join('');
+    html += '<div class="section-title">🔌 连接器目录</div>'+
+      '<div style="font-size:12px;color:var(--dim);margin-bottom:6px">MCP servers '+(cn.mcp_servers||[]).length+
+      ' 个 · 工单平台: '+esc(iss.platform||'github')+'（enabled='+(iss.enabled?'true':'false')+'）'+
+      ' · 验证扫描器 '+(cn.scanners||[]).length+' 条'+((cn.scanners||[]).length?'':'（未配置=关闭）')+'</div>'+
+      (mcpRows ? '<table><thead><tr><th>server</th><th>enabled</th><th>scope</th><th>tool_filter</th></tr></thead><tbody>'+mcpRows+'</tbody></table>'
+               : '<div class="dim" style="font-size:12px">（未配置 MCP server）</div>')+
+      (scRows ? '<table style="margin-top:6px"><thead><tr><th>扫描器</th><th>阻断</th><th>命令</th></tr></thead><tbody>'+scRows+'</tbody></table>' : '');
+  } catch (e) {}
   document.getElementById('mainView').innerHTML = html;
   // 绑定操作
   const bindOp = (id, fn, confirmMsg) => {
@@ -2513,6 +2612,58 @@ function setConn(ok) {
   const b = document.getElementById('connBadge');
   b.textContent = ok ? '● 已连接' : '○ 连接断开';
   b.style.color = ok ? 'var(--green)' : 'var(--red)';
+}
+
+// ── 📚 知识（T-B2/T-B5）：problems 人读列表 + wiki vault ────
+async function loadKnowledge() {
+  const main = document.getElementById('mainView');
+  main.innerHTML = '<div class="loading">加载知识库…</div>';
+  let d;
+  try { d = await api('/api/knowledge'); }
+  catch (e) { setConn(false); main.innerHTML = '<div class="err">加载失败: '+esc(e.message)+'</div>'; return; }
+  setConn(true);
+  const agg = d.aggregate || {};
+  const sc = agg.status_counts || {};
+  let html = '<div class="section-title">📚 知识库（跨任务 Problem 记忆）</div>';
+  html += '<div class="kpi-grid">'+
+    kpiCard('Problem 总数', agg.total||0, 'blue')+
+    kpiCard('opened', sc.opened||0, (sc.opened||0)>0?'yellow':'')+
+    kpiCard('analyzed', sc.analyzed||0, '')+
+    kpiCard('resolved', sc.resolved||0, 'green')+
+    kpiCard('休眠中（半衰期）', agg.dormant_count||0, '')+
+    kpiCard('复发过', agg.recurrence_count||0, (agg.recurrence_count||0)>0?'yellow':'')+
+    '</div>';
+  // wiki vault 链接（配置 mcp_servers.wiki 存在时显示路径提示；T-B5）
+  const wiki = d.wiki || {};
+  html += wiki.configured
+    ? '<div class="op-bar" style="margin:6px 0 12px">📖 wiki vault 已接入：'+
+      '<span style="font-family:Menlo,monospace;font-size:12px;color:var(--blue);word-break:break-all">'+esc(wiki.hint||'')+'</span></div>'
+    : '<div class="dim" style="font-size:12px;margin:6px 0 12px">📖 wiki vault 未接入（配置 mcp_servers.wiki 后此处显示路径提示；T-B5）</div>';
+  const stCls = {opened:'st-aborted', analyzed:'st-pending', resolved:'st-completed'};
+  const stIcon = {opened:'🟠', analyzed:'🔵', resolved:'🟢'};
+  const rows = (d.problems||[]).map(p => {
+    let badges = '';
+    if (p.is_expired) badges += ' <span class="tag" style="color:var(--red)">⏰ 已过期</span>';
+    if (p.is_dormant) badges += ' <span class="tag" style="color:var(--yellow)">💤 已休眠</span>';
+    return '<tr>'+
+      '<td><span class="'+(stCls[p.status]||'st-pending')+'">'+(stIcon[p.status]||'⚪')+' '+esc(p.status)+'</span>'+badges+'</td>'+
+      '<td style="font-family:Menlo,monospace;font-size:11px">'+esc(p.id)+'</td>'+
+      '<td>'+esc(p.failure_pattern)+
+        (p.failure_class ? ' <span class="tag">'+esc(p.failure_class)+'</span>' : '')+'</td>'+
+      '<td>'+p.occurrence_count+'</td>'+
+      '<td>'+esc(p.owner||'—')+'</td>'+
+      '<td>'+esc(p.expires_at||'—')+' <span class="dim">（半衰期 '+p.stale_after_days+'d）</span></td>'+
+      '<td>'+esc((p.last_seen_at||'').replace('T',' ').slice(0,16))+'</td>'+
+      '<td style="font-size:12px">'+esc((p.resolution_summary||p.summary||'').slice(0,60))+'</td>'+
+      '</tr>';
+  }).join('');
+  html += '<div class="section-title">🧠 失败模式（按出现次数降序，展示 '+
+    (d.problems||[]).length+' / 共 '+(d.total||0)+'）</div>';
+  html += rows
+    ? '<table><thead><tr><th>状态</th><th>ID</th><th>模式</th><th>次数</th><th>owner</th>'+
+      '<th>有效期 / 半衰期</th><th>最近复发</th><th>解法 / 摘要</th></tr></thead><tbody>'+rows+'</tbody></table>'
+    : '<div class="loading">暂无 Problem 记录（~/.agent_go/problems.jsonl 为空）—— 失败会在执行时自动录制</div>';
+  main.innerHTML = html;
 }
 
 function connectSSE() {

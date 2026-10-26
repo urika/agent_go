@@ -29,7 +29,9 @@ class DecisionEvent:
     goal: 分析目标（--analysis-goal，人预置）
     evidence_refs: 决策依据（baseline/任务/失败模式路径列表）
     expected_impact: 预期影响（量化目标方向）
-    confirmer: 确认者（cli / web:admin / token 哈希前缀）
+    confirmer: 确认者（ADR-016 决策 3 细化：<role>:<identity>（trusted_header，如
+        approver:zhang.san）/ token:<hash8>（token 模式）；历史值 cli / web / web:admin
+        按"系统身份"原值读取，不迁移不返工。record/list 对任意字符串 confirmer 无格式假设）
     owner: 知识域归属（T-B1，confirmer 之外的决策知识 owner，可选）
     actual: 复跑后实际结果（后续回填，初始空）
     source: 来源命令（eval insight / router recommend / config put / profile activate / merge）

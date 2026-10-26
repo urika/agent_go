@@ -6,10 +6,12 @@ HTTP 路由在 web_handler.py，写处置端点在 web_ops.py / web_kanban.py。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -830,12 +832,45 @@ def api_proxy_policies() -> dict:
     return data
 
 
-def _audit(op: str, params: dict, result: Any, ok: bool, token: str = "") -> None:
-    """写操作审计行（R16）：append ~/.agent_go/web_audit.jsonl。
+# ── ADR-016 决策 3：请求级操作者上下文（web_audit.actor / decision_log.confirmer 落账）──
+# 写路由（web_ops do_POST/do_PUT/do_DELETE）过鉴权后 set_request_actor 注入本请求身份，
+# 请求结束 clear_request_actor（ThreadingHTTPServer 每请求一线程，线程局部即请求局部）。
+# _audit / put_config_field 落账时读取——web_kanban 等既有 _audit 调用点零改动即得身份。
+_actor_ctx = threading.local()
+
+
+def set_request_actor(actor: str) -> None:
+    """注入当前请求操作者（<role>:<identity> / token:<hash8> / open）。"""
+    _actor_ctx.actor = str(actor or "")
+
+
+def clear_request_actor() -> None:
+    """请求结束清除（防 keep-alive 同线程上的后续请求读到上一请求身份）。"""
+    _actor_ctx.actor = ""
+
+
+def request_actor() -> str:
+    """当前请求操作者；未被写路由注入时返回空串（调用方自行兜底）。"""
+    return str(getattr(_actor_ctx, "actor", "") or "")
+
+
+def actor_of_token(token: str) -> str:
+    """token 模式操作者：token:<hash8>（复用审计 auth 字段的同源 sha256 前 8 位）。"""
+    if not token:
+        return ""
+    return "token:" + hashlib.sha256(token.encode()).hexdigest()[:8]
+
+
+def _audit(op: str, params: dict, result: Any, ok: bool, token: str = "",
+           actor: Optional[str] = None) -> None:
+    """写操作审计行（R16 + ADR-016 决策 3）：append ~/.agent_go/web_audit.jsonl。
 
     params 摘要截断（任务描述可能很长）；token 只存 sha256 前 8 位（操作者区分，不存明文）。
+    actor（操作者身份）取值优先级：显式入参 > 请求上下文（trusted_header 的
+    <role>:<identity>，由 web_ops 写路由注入）> token:<hash8>（token 模式，与 auth
+    同源哈希）> "cli"（无任何身份信息，如 CLI/库内直调）。旧行无该字段，
+    读侧以 .get("actor") 兼容（api_audit 原样透出，不迁移不返工）。
     """
-    import hashlib
 
     def _clip(v: Any) -> Any:
         if isinstance(v, str):
@@ -846,13 +881,17 @@ def _audit(op: str, params: dict, result: Any, ok: bool, token: str = "") -> Non
             return [_clip(x) for x in v[:10]]
         return v
 
+    token_hash = hashlib.sha256(token.encode()).hexdigest()[:8] if token else ""
+    if actor is None:
+        actor = request_actor() or (f"token:{token_hash}" if token_hash else "cli")
     rec = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "op": op,
         "params": _clip(params),
         "ok": ok,
         "result": _clip(result) if not isinstance(result, str) else result[:300],
-        "auth": hashlib.sha256(token.encode()).hexdigest()[:8] if token else "",
+        "auth": token_hash,
+        "actor": actor,
     }
     try:
         with (_root().AGENT_GO_DIR / "web_audit.jsonl").open("a", encoding="utf-8") as f:
@@ -1039,11 +1078,14 @@ _CONFIG_EDIT_WHITELIST = {
 }
 
 
-def put_config_field(field: str, value: Any) -> dict:
+def put_config_field(field: str, value: Any, confirmer: str = "") -> dict:
     """白名单字段编辑（R14）：写入当前生效配置文件（profile 或 config.json）。
 
     校验：字段在白名单 + 值类型与白名单声明一致；api_key 等敏感字段永不接受。
     保存后新任务生效（load_config 每次读文件，天然热生效）。
+    confirmer（M6.2 决策落 log 的确认者，ADR-016 决策 3 细化）：显式传入优先，
+    缺省取请求上下文身份（trusted_header → <role>:<identity>；token → token:<hash8>），
+    仍无（非请求上下文直调）回退旧系统身份 "web"。
     """
     if field not in _CONFIG_EDIT_WHITELIST:
         raise ProfileError(
@@ -1063,12 +1105,12 @@ def put_config_field(field: str, value: Any) -> dict:
     else:
         data[field] = value
     target.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    # M6.2：配置修改决策落 log
+    # M6.2：配置修改决策落 log（confirmer 语义见 ADR-016 决策 3）
     try:
         from .decision_log import record_decision
         record_decision(
             change=f"config 字段修改: {field}",
-            confirmer="web",
+            confirmer=confirmer or request_actor() or "web",
             source="config put",
         )
     except Exception:
@@ -1706,4 +1748,179 @@ def api_storage() -> dict:
         "top_tasks": tasks[:20],  # 最大的 20 个
         "orphans": orphans,
         "alert": alert,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════
+# 阶段十六 UI 配套（task-list-2026-10-26 §UI 层配套评估）——只读展示面
+# 知识 tab / 任务责任卡片 / 配置中心扩展 / 启动表单场景包下拉
+# ═══════════════════════════════════════════════════════════════
+
+KNOWLEDGE_TOP_N = 50  # 知识 tab problems 人读列表上限（按出现次数降序）
+
+
+def api_knowledge(limit: int = KNOWLEDGE_TOP_N) -> dict:
+    """知识 tab（T-B2/T-B5）：全局 Problem 人读列表 + 聚合 + wiki vault 提示。
+
+    - 数据源 AGENT_GO_DIR/problems.jsonl（与 CLI `agent_go problems` 同源）；
+      列表按 occurrence_count 降序取 top N，逐条带 is_expired / is_dormant
+      徽标位（直接复用 problems.py 派生判定，不在展示层重复实现）。
+    - wiki：配置 mcp_servers.wiki 存在时透出 vault 路径提示（vault_path 字段
+      优先，缺省拼 command+args）；T-B5 未落地时 configured=False。
+    - fail-open：problems 文件缺失/损坏 → 空列表；配置读取失败 → wiki 未接入。
+    """
+    from .problems import aggregate, is_expired, load as load_problems
+
+    problems_path = _root().AGENT_GO_DIR / "problems.jsonl"
+    problems = load_problems(problems_path)
+    now = datetime.now()
+    rows = []
+    for p in sorted(problems, key=lambda x: -x.occurrence_count)[:max(1, limit)]:
+        rows.append({
+            "id": p.id,
+            "failure_pattern": p.failure_pattern,
+            "failure_class": p.failure_class,
+            "status": p.status,
+            "occurrence_count": p.occurrence_count,
+            "owner": p.owner or "",
+            "expires_at": p.expires_at or "",
+            "stale_after_days": p.stale_after_days,
+            "is_expired": is_expired(p, now),
+            "is_dormant": p.is_dormant(now),
+            "first_seen_at": p.first_seen_at,
+            "last_seen_at": p.last_seen_at,
+            "summary": p.summary,
+            "resolution_summary": p.resolution_summary,
+            "root_cause": p.root_cause,
+        })
+    wiki = {"configured": False, "hint": ""}
+    try:
+        server = (_root().load_config().get("mcp_servers") or {}).get("wiki")
+        if isinstance(server, dict):
+            wiki["configured"] = True
+            vault = str(server.get("vault_path") or server.get("vault") or "").strip()
+            if not vault:
+                parts = [str(server.get("command") or "")]
+                parts += [str(a) for a in (server.get("args") or []) if a]
+                vault = " ".join(x for x in parts if x)
+            wiki["hint"] = vault
+    except Exception as exc:  # noqa: BLE001 - fail-open：配置面失败不阻断列表
+        logger.debug("knowledge wiki hint resolve failed: %s", exc)
+    return {
+        "total": len(problems),
+        "problems": rows,
+        "aggregate": aggregate(problems, now),
+        "wiki": wiki,
+        "source_path": str(problems_path),
+    }
+
+
+def api_task_registry(task_id: str) -> Optional[dict]:
+    """任务详情「责任」卡片（T-A2 / ADR-017）：agent_spawn 登记投影 + 链校验。
+
+    仅 task 不存在 / id 非法返回 None（路由层 404）。无登记（P0 前旧任务，
+    无 events.jsonl 或无 agent_spawn 事件）返回 registered=False（非 404），
+    前端显示「P0 前任务无登记」。escalation_hops 把 "|" 分隔的升级路径拆成
+    逐跳数组供逐条展示。
+    """
+    td = _task_dir(task_id)
+    if td is None:
+        return None
+    from .responsibility_registry import load_registry, validate_chain
+
+    entries = load_registry(td)
+    violations = validate_chain(entries)
+    items = []
+    for e in entries:
+        registry = e.get("registry") or {}
+        path = str(registry.get("escalation_path") or "")
+        items.append({
+            "subtask_id": str(e.get("subtask_id") or ""),
+            "backend": str(e.get("backend") or ""),
+            "model": str(e.get("model") or ""),
+            "ts": e.get("ts"),
+            "contract": str(e.get("contract") or ""),
+            "initiator": str(registry.get("initiator") or ""),
+            "domain": str(registry.get("domain") or ""),
+            "permission_ref": str(registry.get("permission_ref") or ""),
+            "escalation_path": path,
+            "escalation_hops": [h.strip() for h in path.split("|") if h.strip()],
+        })
+    return {
+        "task_id": task_id,
+        "registered": bool(items),
+        "entries": items,
+        "violations": violations,
+        "chain_ok": not violations,
+    }
+
+
+def api_catalog() -> dict:
+    """配置中心扩展 + 启动表单场景包下拉的只读目录（T-C6/T-C1/T-C5/T-B3）。
+
+    四个数据源与 CLI 同源：agents.list_agent_types（角色卡）、triggers.load_rules
+    （触发器规则，规则文件不存在 → 未配置=关闭）、config 的 mcp_servers/issues/
+    verification.scanners（连接器目录，同 cli cmd_connectors）、packs.list_packs
+    （场景包）。全部只读；任一数据源失败降级为空（fail-open，不阻断其他源）。
+    """
+    # 角色卡清单（list_agent_types：type/description/source）
+    try:
+        from .agents import list_agent_types
+        agent_types = list_agent_types()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("catalog agent types 读取失败: %s", exc)
+        agent_types = []
+    # 触发器规则（只读展示；缺省=关闭）
+    try:
+        from . import triggers
+        trigger_rows = [{
+            "name": str(r.get("name") or ""),
+            "type": str(r.get("type") or ""),
+            "enabled": r.get("enabled") is not False,  # 缺省视为启用（与内核一致）
+            "kanban_column": str(r.get("kanban_column") or ""),
+        } for r in triggers.load_rules() if isinstance(r, dict)]
+        triggers_configured = triggers.rules_path().exists()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("catalog triggers 读取失败: %s", exc)
+        trigger_rows = []
+        triggers_configured = False
+    # 连接器目录（同 cli cmd_connectors 数据源；_ 前缀键为注释样例，跳过）
+    try:
+        config = _root().load_config()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("catalog config 读取失败: %s", exc)
+        config = {}
+    mcp = {k: v for k, v in (config.get("mcp_servers") or {}).items()
+           if isinstance(v, dict) and not str(k).startswith("_")}
+    issues = config.get("issues") or {}
+    scanners = (config.get("verification") or {}).get("scanners") or []
+    connectors = {
+        "mcp_servers": [{
+            "name": str(name),
+            "enabled": bool(v.get("enabled", True)),
+            "scope": str(v.get("scope") or "-"),
+            "tools": [str(t) for t in (v.get("tool_filter") or [])],
+        } for name, v in sorted(mcp.items())],
+        "issues": {
+            "platform": str(issues.get("platform", "github")),
+            "enabled": bool(issues.get("enabled", False)),
+        },
+        "scanners": [{
+            "name": str(s.get("name", "")),
+            "blocking": bool(s.get("blocking", False)),
+            "command": str(s.get("command", ""))[:80],
+        } for s in scanners if isinstance(s, dict)],
+    }
+    # 场景包（启动表单下拉：name/version/source）
+    try:
+        from .packs import list_packs
+        packs = list_packs()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("catalog packs 读取失败: %s", exc)
+        packs = []
+    return {
+        "agent_types": agent_types,
+        "triggers": {"configured": triggers_configured, "rules": trigger_rows},
+        "connectors": connectors,
+        "packs": packs,
     }
