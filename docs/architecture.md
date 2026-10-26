@@ -315,3 +315,51 @@ agent_go/bench.py（编排器，不 import pipeline/executor）
 ```
 
 **与解耦原则的关系**：MCP 消费层和产物导出属于 **核心编排能力**（pipeline 集成点），不是可选增强——它们改变交付模型本身。但 MCP server 连接本身遵循动态 import + try/except 容错（server 失败不阻断），延续解耦原则 2。
+
+### S10 三平面与角色-知识同址架构（2026-10-26 review，proposed 叠加层）
+
+> 用两个不变量重读现有架构（依据：[企业落地审计 2026-10-26](in/enterprise-landing-audit-20261026.md) + 多智能体组织讨论稿；需求侧见 PRD §4.11 F-ENT 组、roadmap §7.17）。本节是 review 与目标态叠加，不改变既有 As-Built 结构；S 编号延续。
+
+**不变量 1（三平面分离）**：协调平面（可涌现，mesh）｜工件平面（单一事实源）｜问责平面（必须设计，tree，责任链终止于人）。
+**不变量 2（三元同址）**：角色 = 知识容器 × 决策权 × 责任登记，三条流必须在同一节点对齐——知识与决策权同址（"两次消息以内拿到"）、决策与责任同址（额度+升级路径）、供给与登记同步（spawn 时一起建立）。
+
+#### 三平面现状映射（模块实证）
+
+| 平面 | 现有承载 | 判定 |
+|---|---|---|
+| 协调 | `pipeline`（DAG 波次/ThreadPool）、`kanban`+`task_runner`（派发回流）、`router`+`models_registry`+`pricing`（模型路由）、`backends`（五臂 worker 池）、`replan`（受控一次） | ✅ 够用。mesh 程度低是**正确的**：单任务域协调复杂度未达切层级阈值（根协调消息占比判据） |
+| 工件 | git（worktree/tag/delivery）、`meta.json`、`metering.jsonl`、`events`/`trajectory_signals`（ADR-010 三层关联）、`problems.jsonl`、`decision_log.jsonl`、`verify_state.json`、`plans/v*.json` | ✅ 最完整。"消息是传输层不是存储层"由 commit-boundary（ADR-002）强制执行 |
+| 问责 | 三个例外点（plan 确认/merge/失败审查）、ADR-011 两轴安全、验证命令四阶段白名单、`web_audit.jsonl`、`cross_judge`（judge≠candidate）、`holdout_sha` 可复算 | 🔶 骨架已立，**两缺**：身份层（无 SSO/RBAC → HI 不可归属）、责任注册表（agent spawn 无登记） |
+
+#### 三元同址检验（关键角色行）
+
+| 角色 | 知识 | 决策权 | 责任登记 | 结论 |
+|---|---|---|---|---|
+| Planner | ✅ spec+skill inventory 注入 | ✅ 拆解 | 🔶 plan 版本留痕，无发起人身份 | 缺 ENT-1 |
+| Worker | ✅ TASK.md+problems 有界注入（≤3，成本门） | ✅ 实现 | 🔶 commit 可追，spawn 无登记 | 缺 ENT-2 |
+| Verifier/Reviewer | ✅ 独立取数（验收集/证据包） | ✅ 验证/审查结论落盘 | ✅ 同源隔离+可复算 | **最完整的一行**（制衡关系范本） |
+| 知识管家 | 🔶 角色未建（ENT-3） | — | — | 元知识（skills 清单）无 owner |
+
+#### 三个结构性发现
+
+1. **问责平面两缺同源**：都根植于同一架构事实——单用户假设（config 单人、`~/.agent_go` 单租户）。身份层与责任注册表不是两个功能，是同一缺失的两面；ENT-1/ENT-2 应作为一个设计动作交付（"供给与登记同步"的工程含义）。
+2. **协调平面不急着 mesh 化**：当前价值在把例外点从 Web 台扩展到多通道（IM 审批，ENT-4）与事件入口（触发器），而非改拓扑。拓扑切换等根协调消息占比触发线。
+3. **工件平面已是差异化资产，演进只加消费者不加生产者**：五域对接审计证明企业对接＝adapter 问题。S10 期的工件平面新增消费面只有 wiki MCP（agent 读知识）与审计导出（人读账本）——保持单一事实源，**不建第二套知识库**。
+
+#### 知识供给通道落位（四类知识 × 现有机制）
+
+| 知识类 | 载体（现有） | 通道 | 状态 |
+|---|---|---|---|
+| 身份性 | `agents/<type>.json`+`role_skill_map`+`skills/*/SKILL.md` | 角色卡注入 | ✅（章程化版本管理＝ENT-3） |
+| 状态性 | `meta`/`verify_state`/`plans/`（随任务归档） | 任务空间 | ✅ 天然符合"不强行入库" |
+| 事实性 | git+`problems`+`decision_log`（+wiki vault 🔶 ENT-5） | 工件引用/有界注入 | ✅（owner 字段缺＝ENT-5） |
+| 元知识 | skills 清单（+index.md 🔶） | planning 注入/检索 | 🔶 无保鲜 owner |
+
+#### 演进落位（ENT/U 组在三平面上的投影）与架构红线
+
+- **问责平面**：ENT-1（身份）｜ENT-2（责任注册表 → events 流）｜U5（决策门＝问责层 agent 侧接口）
+- **工件平面**：ENT-5（owner 字段+一源两视图）｜ENT-7（场景包＝配置工件化）
+- **协调平面**：ENT-4（触发器+IM 审批＝入口面）｜ENT-3（角色卡＝容器定义）｜U1–U3（worker 选型/长跑/加固）
+- **红线（不变量，评审检查项）**：①问责面永不做成 agent（审批/审计/责任登记是机制）；②工件平面单一事实源；③协调面任何改动不触碰例外点语义（merge 终审永远是人）；④全部演进默认关、可独立禁用（延续解耦原则 4）。
+
+**与解耦原则的关系**：S10 叠加层的全部演进项以"增强模块"形态落地（动态 import + enabled 开关 + try/except 容错），唯一的新增横切面是身份层（ENT-1，须 ADR）——不放宽解耦四原则，反而以红线 ④ 把它延伸到企业对接面。

@@ -7,6 +7,8 @@
     + 葬礼（resolution_summary，KnowledgeStore 直接输入）。
   - A5 决策：全局 ~/.agent_go/problems.jsonl（跨任务累积）；任务级存原始（deviation.jsonl），
     全局聚合 Problem。
+  - 知识治理（T-B1）：owner / expires_at 显式治理字段（is_expired 供展示层降权标注），
+    与 H3 半衰期（stale_after_days → dormant）互补，不替代。
 
 设计原则（与 deviation.py 同风格）：
   - 纯数据模块：仅 stdlib（json/dataclasses/hashlib/pathlib/typing）
@@ -65,6 +67,8 @@ class Problem:
       H3 葬礼：  resolution_summary（resolved 时记录「为何曾重要、如何被修」）
       Issue 联动（ADR-015）：github_issue（远端 URL）/ issue_synced（上次同步时的
                  occurrence_count/status/number——判定 create/comment/close 漂移，幂等）
+      知识治理（T-B1）：owner（知识域所有者）/ expires_at（ISO8601 显式有效期；
+                 is_expired 判过期，展示层降权标注；与半衰期互补，不替代）
     """
 
     id: str
@@ -85,6 +89,8 @@ class Problem:
     stale_after_days: int = DEFAULT_STALE_AFTER_DAYS
     resolution_summary: str = ""
     issue_synced: dict[str, Any] = field(default_factory=dict)
+    owner: Optional[str] = None
+    expires_at: Optional[str] = None
     schema_version: int = 1
 
     def __post_init__(self):
@@ -115,6 +121,23 @@ def make_problem_id(failure_pattern: str) -> str:
     """由 failure_pattern 派生稳定 id（跨任务唯一，去重键）。"""
     digest = hashlib.sha256((failure_pattern or "").encode("utf-8")).hexdigest()[:12]
     return f"p-{digest}"
+
+
+def is_expired(record: Problem, now: Optional[datetime] = None) -> bool:
+    """知识治理（T-B1）：显式有效期判定（供展示层降权标注，不改动状态机）。
+
+    规则：expires_at 非空且早于 now → 过期。与 H3 半衰期互补：
+    is_dormant 管「长期未复发」，is_expired 管「知识本身被声明了失效时间」。
+    fail-safe：expires_at 为空或解析失败 → 视为不过期（不降权）。
+    """
+    exp = (record.expires_at or "").strip()
+    if not exp:
+        return False
+    now = now or datetime.now()
+    try:
+        return datetime.fromisoformat(exp) < now
+    except (ValueError, TypeError):
+        return False
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -151,6 +174,8 @@ def load(problems_path: Path | str) -> list[Problem]:
                 stale_after_days=int(data.get("stale_after_days", DEFAULT_STALE_AFTER_DAYS)),
                 resolution_summary=data.get("resolution_summary", ""),
                 issue_synced=dict(data.get("issue_synced") or {}),
+                owner=data.get("owner"),
+                expires_at=data.get("expires_at"),
             ))
         except (json.JSONDecodeError, KeyError, ValueError):
             continue
@@ -178,6 +203,8 @@ def record(
     evidence: str = "",
     root_cause_category: str = "unknown",
     stale_after_days: int = DEFAULT_STALE_AFTER_DAYS,
+    owner: Optional[str] = None,
+    expires_at: Optional[str] = None,
 ) -> Optional[Problem]:
     """记录一次失败（upsert）。
 
@@ -185,6 +212,8 @@ def record(
     - 已有 pattern → occurrence_count++、last_seen_at 更新
       - 若 status=resolved → 重开为 opened（复发重开：说明上次修复未生效；
         resolution_summary/resolved_by 保留为历史证据）
+    - 知识治理（T-B1）：owner/expires_at 非None 时覆盖（不传则保留原值，
+      upsert 重写不丢已有治理字段）
     """
     if not failure_pattern:
         return None
@@ -198,6 +227,10 @@ def record(
                 p.summary = (p.summary + f"；又见于 {task_id}")[:300] if p.summary else f"又见于 {task_id}"
             if p.status == "resolved":
                 p.status = "opened"  # 复发重开（B4 状态机）
+            if owner is not None:
+                p.owner = owner
+            if expires_at is not None:
+                p.expires_at = expires_at
             _save(path, problems)
             return p
     # 新 Problem
@@ -211,6 +244,8 @@ def record(
         evidence=evidence[:500],
         root_cause_category=root_cause_category,
         stale_after_days=stale_after_days,
+        owner=owner,
+        expires_at=expires_at,
     )
     problems.append(prob)
     _save(path, problems)

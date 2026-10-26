@@ -1,0 +1,15 @@
+{
+  "_comment": "U1 正式选型锦标赛（2026-10-27 发射）：decision×repeat2×三臂全 z.ai 直连。按次覆盖配置=workerT-zai-decision-override-20261027.json（planner 直连 z.ai OpenAI 兼容端点 glm-5.3-flash，剥离 worker_base_url/worker_backends 禁用本地代理注入）。臂名加 -1027 后缀防与同日历史臂混写。口径：臂间内部对比（Metric Freeze），不与历史基线混比。",
+  "name": "zai-decision-1027",
+  "suite": "decision",
+  "repeat": 2,
+  "bench_parallel": 1,
+  "with_delivery": true,
+  "config_file": "eval_suite/workerT-zai-decision-override-20261027.json",
+  "source_batch_prefix": "workerT-zai1027",
+  "arms": [
+    {"name": "pi-zai-1027", "backend": "pi", "model": "zai-global/glm-5.3-flash"},
+    {"name": "opencode-zai-1027", "backend": "opencode", "model": "zai-coding-plan/glm-5.3-flash"},
+    {"name": "dsh-zai-1027", "backend": "dsh", "model": "glm-5.3-flash"}
+  ]
+}

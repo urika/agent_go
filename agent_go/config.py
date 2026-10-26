@@ -52,6 +52,10 @@ DEFAULT_CONFIG = {
         "block_on_failure": True,       # 验证失败是否阻断下游依赖（--no-verify-block 可关）
         "diverge_similarity_threshold": 0.3,  # 打地鼠检测：连续两次语义评估缺陷指纹相似度低于此值 → 提前终止重试
         "revert_threshold": 2,          # 回退/振荡检测：同一 worktree 累积 diff 状态出现次数 ≥ 此值 → 判定循环振荡终止
+        # U3 watchdog v2：连续 N 轮 diff_stat_hash 不变且 failure_pattern 相同 →
+        # no_progress_confirmed，下一轮修复 prompt 注入合成负反馈（只打标+注入，
+        # 不终止不阻断；仅在子任务有 base_commit 时激活）
+        "no_progress_streak": 3,
         # ADR-010 阶段 3 fork-retry：验证失败的修复重试续跑 backend 上次会话
         # （省冷启动重新探索 token），而非全新会话注入失败上下文。仅对声明
         # supports_fork_retry 的 backend 生效（当前 opencode）；默认关闭保测量口径。

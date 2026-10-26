@@ -21,6 +21,20 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from agent_go.subtask import _git_merge_upstream, _run_headless
 
 
+@pytest.fixture(autouse=True)
+def _deterministic_terminate(monkeypatch):
+    """ISSUE-60：钉死 _terminate_process_group 的 OS 依赖（os.getpgid）。
+
+    本文件所有假 PID（12345-12352/42000 等）在宿主机上可能恰好属于活进程——
+    高负载时段（如全量回归并行跑批）概率显著上升。真实 PID 存在时
+    os.killpg 会向真实进程组发 SIGTERM（副作用）且 proc.kill() 不被调，
+    致 kill 断言偶发失败。恒抛 ProcessLookupError 使终止路径 100% 确定
+    走 proc.kill() 回退分支（即各测试断言的分支），与机器负载解耦。"""
+    def _no_such_pid(pid):
+        raise ProcessLookupError(f"test pinned: no pgid for fake pid {pid}")
+    monkeypatch.setattr(os, "getpgid", _no_such_pid)
+
+
 # ═══════════════════════════════════════════════════════════════
 # _git_merge_upstream
 # ═══════════════════════════════════════════════════════════════

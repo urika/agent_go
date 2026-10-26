@@ -1,0 +1,140 @@
+{
+  "plan_api": {
+    "provider": "openai",
+    "base_url": "https://api.z.ai/api/paas/v4/chat/completions",
+    "model": "glm-5.3-flash",
+    "api_key": "${ZAI_API_KEY}",
+    "max_tokens": 8192,
+    "temperature": 0.2
+  },
+  "planner_api": {
+    "provider": "openai",
+    "base_url": "http://localhost:4000/v1/chat/completions",
+    "model": "claude-sonnet-4-6"
+  },
+  "behavior": {
+    "auto_confirm_plan": false,
+    "auto_confirm_subtasks": false,
+    "show_agent_prompt": true,
+    "show_resource_map": true,
+    "max_plan_iterations": 5
+  },
+  "fallback": {
+    "local_model_url": "http://localhost:4000/v1/chat/completions",
+    "local_model_name": "claude-sonnet-4-6",
+    "enable_rules": true
+  },
+  "headless": {
+    "idle_timeout": 300,
+    "max_retries": 5,
+    "heartbeat_interval": 30
+  },
+  "verification": {
+    "max_retries": 5
+  },
+  "notify": {
+    "enabled": true,
+    "timeout_sec": 5,
+    "retry": 1,
+    "channels": [
+      {
+        "type": "desktop",
+        "events": [
+          "on_complete",
+          "on_failed",
+          "on_blocked"
+        ]
+      }
+    ]
+  },
+  "goal": {},
+  "router": {
+    "enabled": true,
+    "roles": {
+      "planner": {
+        "provider": "anthropic",
+        "base_url": "https://api.kimi.com/coding/v1/messages",
+        "model": "kimi-for-coding",
+        "api_key": "sk-kimi-LpdrWPakKFlVReTZWuWAp2aWRwOtcQmHHWcm6lsHjnWfeivxsYjDMa1x2UzttLfQ"
+      },
+      "evaluator": {
+        "provider": "anthropic",
+        "base_url": "https://api.z.ai/api/anthropic/v1/messages",
+        "model": "glm-5.3",
+        "api_key": "${ZAI_API_KEY}",
+        "thinking": true,
+        "thinking_budget": 8192
+      }
+    },
+    "fallback": {}
+  },
+  "skills": {
+    "auto_discover": true,
+    "max_auto_skills": 3
+  },
+  "worker_models": {
+    "easy": "claude-haiku-4-5",
+    "medium": "claude-sonnet-4-6",
+    "hard": "claude-opus-4-7"
+  },
+  "agent_loop": {
+    "enabled": false,
+    "max_turns": 20,
+    "timeout_seconds": 600
+  },
+  "worker_models_fallback": {
+    "easy": "claude-sonnet-4-6",
+    "medium": "claude-opus-4-7",
+    "hard": "claude-opus-4-7"
+  },
+  "evaluator": {
+    "enabled": true,
+    "provider": "openai",
+    "base_url": "http://localhost:4000/v1/chat/completions",
+    "model": "claude-sonnet-4-6"
+  },
+  "cost_control": {
+    "enabled": true,
+    "l1_enabled": false,
+    "max_budget_usd": 0.0,
+    "per_subtask_budget_usd": {
+      "easy": 0.64,
+      "medium": 0.88,
+      "hard": 2.27
+    },
+    "subtask_multiplier": 2.5,
+    "on_exceed": "stop",
+    "budget_mode": "strict"
+  },
+  "local_model_cost": {
+    "claude-sonnet-4-6": 0.0005,
+    "mlx-community/Qwen3.8-27B-4bit": 0.0005
+  },
+  "knowledge": {
+    "enabled": true
+  },
+  "backend_promo": {
+    "backend": "zcode",
+    "start": "2026-09-04",
+    "end": "2026-09-20",
+    "daily_start": "23:00",
+    "daily_end": "09:00",
+    "tz_offset": 8,
+    "_note": "GLM Coding Plan Flash×ZCode 夜间免费活动：glm-5.3-flash 仅 ZCode 本体完全免费（zcode 模型由其自身 ~/.zcode/cli/config.json 的 model.main=zai/glm-5.3-flash 决定）"
+  },
+  "mcp_servers": {
+    "wiki": {
+      "command": "python3",
+      "args": [
+        "/Users/jinsongwang/APP/mem_sys/my_wiki/local-wiki/scripts/wiki_mcp.py"
+      ],
+      "enabled": true,
+      "tool_filter": [
+        "wiki_search",
+        "wiki_read",
+        "wiki_list"
+      ],
+      "scope": "dogfood"
+    }
+  }
+}

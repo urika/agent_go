@@ -945,3 +945,39 @@ adr010-p2-oczen 批量中 add-format-helper / fix-missing-default 两条「通�
 **测试**：tests/test_bench.py::test_collect_result_fallback_excludes_before_dirs
 （超时+无 meta 场景返回空记录）、::test_collect_result_fallback_exclude_dirs_still_finds_fresh
 （兜底对新建目录仍生效）。
+
+
+### ISSUE-60 test_stuck_grace_env_override_accepted 全量偶发失败（flaky，真实 PID 假进程组依赖）
+
+- **位置**：`tests/test_subtask.py::test_stuck_grace_env_override_accepted`（被测路径
+  `agent_go/subtask.py` `_terminate_process_group` L378-390 + grace 复检门 L546-620）
+- **状态**：✅ 已修复（2026-10-26，根因确证＋文件级 autouse fixture 钉死 `os.getpgid`；文件 62 例全绿）
+- **严重度**：P3（测试稳定性）→ 修复中确证附带**副作用风险**：失败发生时测试曾向宿主机真实进程组发送 SIGTERM
+- **发现场景**：2026-10-26 阶段十六落地批的全量回归（3631 passed + 本例 FAILED）；
+  同日工作区并行负载高（ENT-1~7 五个子代理 + 主会话 CLI 冒烟同时段运行）。
+
+**复现矩阵**（同日实测）：单测/整文件/邻近簇（293 例）/全量前半区（3,042 例）全绿；
+全量第 1 次（高负载时段）失败；全量第 2 次（干净复跑 3,632 例）全绿。
+
+**根因（修复时确证）**：`_terminate_process_group` 对假 PID 执行**真实 OS 调用**
+`os.killpg(os.getpgid(proc.pid), SIGTERM)`。假 PID 12377 在宿主机上可能恰好属于
+活进程（高进程 churn 时段概率显著）：
+
+- PID 不存在（低负载，绝大多数运行）→ `getpgid` 抛 ProcessLookupError → except
+  分支调 `proc.kill()` → `kill.assert_called_once()` 过；
+- PID 存在（高负载）→ `getpgid` 成功 → `killpg` 向**真实进程组**发 SIGTERM（测试
+  对宿主机产生真实副作用）→ mock `proc.wait` 立即返回 → `proc.kill()` 永不被调
+  → 断言失败。
+
+与复现矩阵完全吻合（失败仅出现在高负载时段）。同型隐患面：本文件断言 kill 的
+7 处测试（假 PID 12345-12352/42000/99999）全部依赖「假 PID 恰好不存在」的运气。
+
+**已排除的登记时候选**：顺序污染（前半区含全部先行文件仍绿）；本次改动引入
+（`git stash` 基线同路径存在）。`_process_cpu_ticks`/`_file_activity_snapshot`
+经核实已被 `subprocess.run` mock 完全覆盖（ps/git 输出恒空 → 返回确定值），
+非漂移源，无需 hoist。
+
+**修复**：`tests/test_subtask.py` 文件级 autouse fixture `_deterministic_terminate`
+——`monkeypatch.setattr(os, "getpgid", 恒抛 ProcessLookupError)`。终止路径 100%
+确定走 `proc.kill()` 回退分支（即全部 7 处断言的分支），与机器负载解耦，同时
+消除向真实进程组发信号的副作用。

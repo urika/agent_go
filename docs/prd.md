@@ -1,12 +1,12 @@
 # agent_go 产品需求文档
 
-> 版本：v4.3
-> 更新日期：2026-09-03
+> 版本：v4.5
+> 更新日期：2026-10-26
 > 配套路线图：[roadmap.md](roadmap.md)
-> 当前阶段：M0-M4、M4.5 已 `accepted`；谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1 已交付；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已提出（proposed）
+> 当前阶段：M0-M4、M4.5 已 `accepted`；阶段十三「多 Backend 架构」已 `accepted（有条件）`；阶段十五「Worker 选型与有界无人值守」`proposed`（U1 锦标赛基建已落地）；**阶段十六「企业组织面与工作流对接」`proposed`（2026-10-26，ENT-1–7，见 §4.11）**；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立
 > 北极星目标：**全自主交付（渐进自治）**——把人工介入从每个环节降到只剩「例外点」，而非追求人类完全不参与。
 > Goal/Loop 调研输入：[archive/reference/research-goal-loop-mechanism-2026-08-08.md](archive/reference/research-goal-loop-mechanism-2026-08-08.md)
-> 当前执行清单：[m0-task-list.md](m0-task-list.md)
+> 当前执行清单：[task-list-2026-10-26.md](task-list-2026-10-26.md)（历史：[task-list-2026-09-05.md](task-list-2026-09-05.md)、[m0-task-list.md](m0-task-list.md)）
 
 ## 1. 产品概述
 
@@ -64,6 +64,8 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 - 需要在 CI、脚本或 MCP Host 中调用开发任务编排能力的用户。
 
 当前不以项目经理、非技术用户或大型组织流程管理者为首要用户。
+
+**次要用户（proposed，2026-10-26）**：私有化部署场景下的研发效能/平台团队——把 agent_go 作为「可审计、模型无关的交付编排层」嵌入企业研发流程（工单入口→计划审批→隔离执行→验证审查→人工 merge）。此为阶段十六（§4.11 / roadmap §7.17）方向，不改变当前首要用户与主链路承诺。
 
 ### 1.3 核心产品承诺
 
@@ -525,6 +527,75 @@ CLI、JSON 和 MCP 必须共享核心状态语义，不得出现同一任务在�
 - **看板任务管理**：`~/.agent_go/kanban.json` 单文件存储，5 阶段列（brainstorm→operations）× 3 类卡片（discussion/implementation/periodic），阶段流转 + history，task_ids 软链接执行任务（与 status.py 执行态正交，不动 meta.json）。
 - **W1 任务分类器**：卡片 `automation` 字段（auto/manual/review）+ 分类规则（架构级关键词 / difficulty=hard → design 列云端+人工；明确 spec 模块 → implementation 列本地队列）+ dispatch 按列路由（automation=manual 强制人工确认计划）。本地模型定位「模块工厂」而非「系统架构师」（设计：[kanban-task-orchestration.md](design/kanban-task-orchestration.md)）。
 
+### 4.11 企业组织面与工作流对接（F-ENT 组，proposed 2026-10-26）
+
+> 背景：企业落地审计（依据：[enterprise-landing-audit-20261026.md](in/enterprise-landing-audit-20261026.md)）确认——五大企业能力域（需求/架构/过程/质量/数据治理）在流水线内侧已建成、对外已有四个标准对接面（MCP Server/Client、CLI JSON、Web API、文件契约），企业落地阻塞在横切的「组织面」（身份/多用户/问责）与域级 adapter。本组全部 `proposed`，排期见 roadmap §7.17；定位主张＝「私有化、可审计、模型无关的交付编排层」。
+> 分层原则（源自多智能体组织讨论稿，2026-10）：协调面可映射为 agent，问责面必须做成基础设施——审批、审计、责任登记是机制，不是角色。
+
+#### F-ENT-1 身份与多用户底座
+
+系统应支持组织内多人使用同一部署（单组织多用户，不做多租户 SaaS）：
+
+- OIDC/SAML SSO 登录（Web 台与 MCP HTTP transport）；保留本地 token 模式作为单机退化形态。
+- RBAC 角色扩展：在 admin/viewer 之外增加 operator（执行 run/resume/交付操作）与 approver（例外点审批）。
+- 身份进入全链路记录：metering、decision_log（`confirmer` 字段已有）、web_audit 与 F-ENT-2 责任注册表的事件必须携带可归属的用户身份。
+- 审计导出：任务/决策/审批/成本四类记录可按时间窗导出（JSON/CSV）满足企业审计取证。
+
+验收：同一任务在 CLI/Web/MCP 三接口中身份与权限语义一致；多用户模式下匿名操作被拒绝。本项为新增横切面，实施前须 ADR。
+
+#### F-ENT-2 责任注册表（问责平面）
+
+任何 agent/子代理实例在创建时必须同步登记（不可省略、不可异步补录）：
+
+- 发起人（用户或上游 agent）、所属任务域/知识域、权限边界（引用 ADR-011 两轴模型）、升级路径（指向人类例外点）。
+- 登记记录写入 events 流（复用既有数据管道），可按任务/域/时间检索。
+- 责任链终点必须是人类节点；不允许出现纯 agent 闭环审批链。
+
+验收：任一子任务的执行路径可回答「谁发起、谁批准、出事找谁」；登记缺失视为数据契约违规并有测试覆盖。数据契约变更，实施前须 ADR。
+
+#### F-ENT-3 角色章程与扩展角色卡
+
+- 角色卡（`agents/<type>.json`）升格为「章程」：纳入版本管理与变更审批；全局层技能库（`~/.agent_go/skills/`）提供 git 化选项。
+- 扩展四张第二层角色卡（纯配置层，不改核心）：需求分析（BA，spec 生成/校验）、项目协调（PMO，看板派发升格）、DevOps（pr/merge 执行、无最终决定权）、知识管家（元知识保鲜+复盘收割）。
+- 问责面角色（审批官/审计员/责任主体）明确不映射为 agent，由 F-ENT-1/F-ENT-2 的机制承载。
+
+验收：角色卡变更可追溯（diff+审批记录）；新角色卡不改 executor 核心即可上线。
+
+#### F-ENT-4 企业集成 adapter
+
+- 工单入口：Jira/GitLab 至少其一与 issue_link（ADR-015）打通，复用其平台无关事件模型与默认关纪律。
+- 质量工具链接入：verify_chain 支持挂载企业扫描器（静态扫描/SBOM/安全扫描）作为验证链节点。
+- 架构规范与内部知识注入走 MCP client（企业内部规范以 MCP 工具形式注入子任务上下文），不另建集成通道。
+- 事件触发器：issue 创建、CI 失败、定时事件自动建任务入看板队列（无人值守的前提——任务不等人发起；2026-10-26 WorkBuddy 品类调研补入）。
+- IM 审批通道：三个例外点（Plan 确认、失败审查、merge 终审）的审批经飞书/钉钉卡片完成；绑定走「智能体-Bot 绑定状态机」模式（pending→ready、首次配对、幂等重配、按 agent 授权——参考 AAMP/WorkBuddy 实现）；入站消息须来源校验。不做 IM 任务入口（与交付编排形态冲突）。
+- 连接器目录：已接入的 MCP server/adapter 出清单面（server、工具、能力标签、使用方），可发现可测试。
+
+验收：全部 adapter 可独立禁用；禁用后主链路行为与现状完全一致；IM 审批通道断链时例外点自动退回 Web 台。
+
+#### F-ENT-5 知识治理收口
+
+- problems/decision_log 条目增加 owner 与有效期字段（配合既有半衰期 dormant 机制，形成完整保鲜契约）。
+- 人读视图：知识资产「一个事实源、两种视图」——JSONL 供 agent 消费，叙事报告供人检索（`problems` 命令组扩展）。
+- KnowledgeStore 重约：按 T07 口径（带解法条目积累后）重跑 A/B；既有两轮 ROLLBACK（ADR 升、成本门 +19.6% 不过）为当前基线，维持默认关。
+- 元知识（skills 清单）保鲜责任人＝知识管家角色（F-ENT-3）。
+
+验收：任一注入知识可追溯来源与效果归因（沿用 knowledge_injected 埋点）；过期知识可见降权，不伪装现状。
+
+#### F-ENT-6 部署打包
+
+- 提供 Docker/systemd 部署单元与配置样例；明确单机→部门级（10–50 人）并发画像与资源基线。
+- 不承诺 HA/多实例（等真实需求证据）。
+
+#### F-ENT-7 场景包产品化（2026-10-26 补入）
+
+把 L2 白名单场景封装为「一键场景包」（对标 WorkBuddy 技能包/品类模板市场的复用模式）：
+
+- 一个场景包 = spec 模板 + worker/路由配置 + 验证命令集 + 门禁阈值 + 成本基线，`run --pack <name>` 级使用门槛（目标颗粒度：新环境从安装到首单 ≤10 分钟）。
+- 首批三个：ci-repair（CI 修复）/ dep-upgrade（依赖升级）/ test-backfill（测试补全）——与 U6 白名单试点同一批场景，试点数据直接反哺包内容。
+- 包内配置与手工配置等价可验证（同一门禁跑出可比读数）；包有版本，升级不静默改变门禁。
+
+验收：场景包与手工配置在同批任务上产出等价结果；包分发不依赖网络（离线可用）。
+
 ## 5. 非功能需求
 
 ### NFR-1 正确性
@@ -706,7 +777,7 @@ system_error
 ### P1（智能闭环缺口）
 
 - 局部重规划（执行中）已落地为受控实验能力（C3，2026-08-21）：「无进展 → 一次拆分建议」已自动触发，但 headless 下自动执行仍需显式 `auto_apply=true`；效果待 A/B 验证后才考虑默认自动执行。
-- KnowledgeStore 未建：Problem / deviation / verify_state 数据已就位，A/B 实验未做（阶段 C4）。
+- KnowledgeStore A/B 已两轮（2026-08-21 smoke、2026-09-05 decision 双臂）均判定 **ROLLBACK**（ADR 0.914→0.983 提升，但 $/AD +19.6% 超 10% 成本容忍门；注入参与率低）；`knowledge.enabled` 维持默认关；重约挂 T07 口径（带解法 Problem 条目积累：2026-10-05 核账 30 条/带解法 13 条）。
 - Issue 联动（原 M6，`--track-issues`）未启动：Problem 尚未与 GitHub issue 打通（deferred）。
 - Reviewer 成本与质量收益未验证（阶段 D 灰度，review cost ≤ 主任务 20% 门禁）。
 - B1 自动 merge 策略未拍板（现状 ff-only 保守提示 + 手动兜底）。
@@ -718,6 +789,17 @@ system_error
 - 稳定的 dogfood 任务集需持续扩充（M3 的 12 任务是首批）。
 - 外部依赖：llama-defender `/api/metrics/history?session=` 已承诺未生效（404，Review L-6），契约脚本 F6 SKIP 待服务方补齐。
 - eval_suite fixtures 双重跟踪的根治（ISSUE-36 已缓解，结构重构待 fixture 仓库补 remote）。
+
+### P3（企业落地差距，2026-10-26 审计补充）
+
+> 依据：[enterprise-landing-audit-20261026.md](in/enterprise-landing-audit-20261026.md)；需求化后见 §4.11 F-ENT 组。与 P0–P2 正交：不阻断渐进自治主线，阻断的是「部门级企业工作流」这一 proposed 方向。
+
+- 身份与多用户缺失（P0 硬门槛）：无 SSO/RBAC 扩展/审计导出；Web 台仅 admin/viewer 双 token，HI（人工介入时间）指标在多用户下无法归属。
+- 责任注册表缺失：agent/子任务执行路径无法回答「谁发起、谁批准、出事找谁」——多智能体组织讨论稿设计清单中唯一完全空白的构件。
+- 企业侧 adapter 缺失：工单仅 GitHub Issues（Jira/GitLab 缺）；验证链未接企业扫描器；知识资产无人读视图；无事件触发器与 IM 审批入口；白名单场景未封装为场景包（WorkBuddy 品类调研补充，见审计 §8/§9）。
+- 知识所有权缺失：problems/decision 条目无 owner/有效期字段（保鲜机制只有半衰期一半）。
+- 部署形态单机：无容器化/部署单元与部门级并发画像。
+- 落地三档判定：单机私有化试点＝今天可用；部门级＝补 ENT-1/4/6；组织级＝明确不支持（现阶段承诺边界）。
 
 ## 8. 版本计划
 
@@ -862,6 +944,10 @@ M3 完成后，基于真实数据设定下一阶段目标，不继续沿用未�
 - MCP/Office/IDE/CI：需要真实场景、端到端验收和独立指标。
 - H3 自进化：必须建立可信历史数据后再启动。
 
+### M8 / 阶段十六：企业组织面与工作流对接（proposed，2026-10-26）
+
+状态：`proposed`（roadmap §7.17，ENT-1–6）。目标：补齐横切组织面（身份/问责）与域级 adapter，使五大企业能力域可经标准对接面接入，支撑部门级（10–50 人）私有化工作流落地。验收锚点：落地三档判定的「部门级」档（见 §7 P3）；首个企业场景包＝U6 白名单三类任务。边界：全部默认关、不改主交付链路；ENT-1/ENT-2 实施前须 ADR；与阶段十五 U5/U6 合流推进。
+
 ## 9. 产品决策原则
 
 - 先交付，再扩展。
@@ -874,3 +960,5 @@ M3 完成后，基于真实数据设定下一阶段目标，不继续沿用未�
 - 自治度与审计同步：每升一级自治，必须同步增加审计/回滚能力，否则不做。
 - 同源审查铁律：`judge != candidate`，全自主 merge 前必须有「不同源独立验证」兜底。
 - 自治是渐进目标，不是静态终点：三个例外点（Plan 确认、merge 决策、失败审查）长期保留人工决策。
+- 企业对接走 adapter，不改主链路：新增集成必须可独立禁用，禁用后行为与现状一致。
+- 问责面做成基础设施，不做进 agent：审批、审计、责任登记是机制不是角色；责任链必须终止于人类。

@@ -72,6 +72,8 @@ def _build_parser():
     run_parser.add_argument("--docs", help="Comma-separated list of reference document paths")
     run_parser.add_argument("--spec", dest="spec_path", default=None,
                             help="Task Spec 文件路径（结构化输入契约，SDD）。读取后按 7 章节解析注入 Plan prompt；通过 L1 准入审查后方可执行")
+    run_parser.add_argument("--pack", dest="pack", default=None, metavar="NAME",
+                            help="场景包名称（ENT-7）。加载内置/用户包并深合并 config_overlay；包内 spec_template 在未给 --spec 时注入准入")
     run_parser.add_argument("--force", action="store_true",
                             help="跳过 Spec 准入审查（L1+L2 全部跳过）。仅限确信 Spec 正确的场景")
     run_parser.add_argument("--skill", help="Comma-separated list of skill names to load")
@@ -470,6 +472,21 @@ def _build_parser():
                                help="动作（当前仅 sync：无 issue→创建；复发→评论；resolved→关闭）")
     issues_parser.add_argument("--dry-run", action="store_true", dest="dry_run",
                                help="只打印将要执行的动作（未给 --yes 时的默认行为）")
+
+    # triggers 子命令（ENT-4/C1：事件触发器；规则文件缺省=功能关闭）
+    triggers_parser = subparsers.add_parser("triggers", help="事件触发器检查（issue/定时/文件 → 看板建卡；默认关）")
+    triggers_parser.add_argument("action", nargs="?", choices=["check"], default="check",
+                                 help="动作（当前仅 check：评估一轮触发规则）")
+    triggers_parser.add_argument("--json", action="store_true", dest="json_mode",
+                                 help="Output as JSON")
+
+    # verify-dual 子命令（U4 双验证：冻结验收测试事后独立复核，观察面不进主链路）
+    vd_parser = subparsers.add_parser("verify-dual", help="U4 双验证：对已完成任务用冻结验收测试独立复核（judge != candidate）")
+    vd_parser.add_argument("task_id", help="任务 ID（~/.agent_go/task-<id>）或任务目录绝对路径")
+    vd_parser.add_argument("--code-dir", dest="code_dir", default=None,
+                           help="显式候选代码目录（默认从 meta results 的 worktree 解析）")
+    vd_parser.add_argument("--timeout", type=float, default=60.0, help="单命令超时秒数（默认 60）")
+    vd_parser.add_argument("--json", action="store_true", dest="json_mode", help="Output as JSON")
     issues_parser.add_argument("--yes", "-y", dest="issues_yes", action="store_true",
                                help="确认执行外发动作（创建/评论/关闭 GitHub issue）")
     issues_parser.add_argument("--task", default="", help="只处理该任务触达的 Problem（默认全量扫描）")
@@ -1072,6 +1089,26 @@ def cmd_run(args=None):
     config["_baseline_action"] = baseline_action
     config["_baseline_dirty_files"] = baseline_dirty_files
     config["_parallel"] = parallel  # M4: 时间预估用
+
+    # ENT-7 场景包：--pack 加载 → 校验 → 深合并 config（CLI 覆盖在其后生效，优先级更高）
+    if getattr(args, "pack", None):
+        try:
+            from .packs import PackError, apply_pack, load_pack, resolve_spec, validate_pack
+            _pack, _pack_dir = load_pack(args.pack)
+            validate_pack(_pack)
+            config = apply_pack(args.pack, config)
+            if spec_path is None:
+                _spec = resolve_spec(_pack, _pack_dir)
+                if _spec is not None:
+                    spec_path = _spec
+            config["_pack"] = {"name": _pack.get("name"), "version": _pack.get("version"),
+                               "verification_commands": _pack.get("verification_commands") or [],
+                               "gate": _pack.get("gate") or {}}
+            console.print(f"📦 场景包: {_pack.get('name')} v{_pack.get('version')}"
+                          + (f"（spec: {spec_path.name}）" if spec_path is not None else ""))
+        except PackError as e:
+            console.error(f"场景包加载失败: {e}")
+            sys.exit(EX_USAGE)
     if max_retries is not None:
         config.setdefault("verification", {})["max_retries"] = max_retries
     if no_goal:
@@ -4248,6 +4285,69 @@ def cmd_issues(args=None) -> None:
         _con.print(f"  ⚠️ 失败 {result['failed']} 条（fail-open；未写同步标记，下次自动重试）")
 
 
+def cmd_triggers(args=None) -> None:
+    """ENT-4 事件触发器：评估一轮规则 → 看板建卡。规则文件缺省 = 功能整体关闭。"""
+    from .console import _LazyConsole
+    from .triggers import check_once
+    _con = _LazyConsole()
+    try:
+        actions = check_once()
+    except Exception as e:  # fail-open：触发器异常不阻断任何主流程
+        _con.warning(f"触发器检查失败（忽略）: {e}")
+        return
+    if getattr(args, "json_mode", False):
+        print(json.dumps({"actions": actions}, indent=2, ensure_ascii=False))
+        return
+    if not actions:
+        _con.print("✓ 无触发动作（规则文件缺省或本轮无新事件）")
+        return
+    _con.title(f"⚡ 触发动作 x{len(actions)}")
+    for a in actions:
+        card = a.get("kanban_card") or {}
+        _con.print(f"  [{a.get('trigger')}] {card.get('title') or card.get('id') or '?'}"
+                   f" → 列 {card.get('column') or '?'}")
+
+
+def cmd_verify_dual(args=None) -> None:
+    """U4 双验证：冻结验收测试事后独立复核（观察面，不进执行主链路）。"""
+    from pathlib import Path as _P
+    from .console import _LazyConsole
+    from .dual_verify import run_dual_verify
+    _con = _LazyConsole()
+    tid = getattr(args, "task_id", "") or ""
+    home_tasks = _P.home() / ".agent_go"
+    if tid.startswith("/"):
+        tdir = _P(tid)
+    else:
+        cand = tid if tid.startswith("task-") else f"task-{tid}"
+        tdir = home_tasks / cand
+    if not (tdir / "meta.json").exists():
+        # 兼容调用方直接给完整任务目录名（task-xxx）时上面已覆盖；再兜底原名直查
+        alt = home_tasks / tid
+        if (alt / "meta.json").exists():
+            tdir = alt
+        else:
+            _con.error(f"任务目录不存在或无 meta.json: {tdir}")
+            sys.exit(EX_USAGE)
+    try:
+        report = run_dual_verify(tdir, None, code_dir=getattr(args, "code_dir", None),
+                                 timeout=float(getattr(args, "timeout", 60.0) or 60.0))
+    except Exception as e:  # fail-open：复核异常不碰任何任务状态
+        _con.error(f"双验证复核失败: {e}")
+        sys.exit(EX_SYSTEM)
+    if getattr(args, "json_mode", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+        return
+    _con.title(f"⚖️ 双验证复核: {tdir.name}")
+    _con.print(f"  verdict: {report.get('verdict')}")
+    _con.print(f"  oracle_present: {report.get('oracle_present')}   tests_run: {report.get('tests_run')}")
+    _con.print(f"  independent_pass: {report.get('independent_pass')}   main_verified: {report.get('main_verified')}")
+    notes = report.get("notes") or report.get("details") or []
+    if notes:
+        _con.print(f"  notes: {notes if isinstance(notes, str) else len(notes)} 项")
+    _con.print("  分歧（disagree_*）= 假成功/假失败嫌疑，U6 放行门 false-success 证据源")
+
+
 def cmd_problems(args=None) -> None:
     """M5 收尾：展示全局 Problem 实体（B4/H3——跨任务失败记忆的查看入口）。
 
@@ -4258,7 +4358,7 @@ def cmd_problems(args=None) -> None:
       - --json：机器可读
     """
     from .console import _LazyConsole
-    from .problems import PROBLEM_STATES, aggregate, load
+    from .problems import PROBLEM_STATES, aggregate, is_expired, load
 
     _con = _LazyConsole()
     problems_path = AGENT_GO_DIR / "problems.jsonl"
@@ -4283,7 +4383,9 @@ def cmd_problems(args=None) -> None:
         _con.print(f"  模式: {prob.failure_pattern}   类别: {prob.failure_class or '-'}")
         _con.print(f"  状态: {prob.status}   出现次数: {prob.occurrence_count}"
                    f"   半衰期: {prob.stale_after_days}d"
-                   f"{'（已休眠）' if prob.is_dormant() else ''}")
+                   f"{'（已休眠）' if prob.is_dormant() else ''}"
+                   f"{'（已过期）' if is_expired(prob) else ''}")
+        _con.print(f"  owner: {prob.owner or '-'}   有效期: {prob.expires_at or '-'}")
         _con.print(f"  首次: {prob.first_seen_at[:19]}   最近: {prob.last_seen_at[:19]}")
         if prob.task_id:
             _con.print(f"  首现任务: {prob.task_id}{' / ' + prob.subtask_id if prob.subtask_id else ''}")
@@ -5087,6 +5189,10 @@ def main() -> None:
             cmd_checkpoint(args)
         elif args.command == "governance":
             cmd_governance(args)
+        elif args.command == "triggers":
+            cmd_triggers(args)
+        elif args.command == "verify-dual":
+            cmd_verify_dual(args)
         elif args.command == "deviation":
             cmd_deviation(args)
         elif args.command == "decision":

@@ -1,0 +1,22 @@
+{
+  "name": "example-minimal",
+  "version": "1.0.0",
+  "description": "最小示例场景包：演示 pack.json 结构与加载/合并内核（ENT-7）。真实业务包（ci-repair 等）由 U6 合流后提供。",
+  "spec_template": "spec_template.md",
+  "config_overlay": {
+    "verification": {
+      "max_retries": 1,
+      "run_timeout": 600
+    },
+    "worker_models": {
+      "hard": "claude-sonnet-4-20250514"
+    }
+  },
+  "verification_commands": [
+    "pytest tests/ -q"
+  ],
+  "gate": {
+    "max_retries": 1
+  },
+  "cost_baseline": "0.05"
+}

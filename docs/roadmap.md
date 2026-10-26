@@ -1,8 +1,8 @@
 # agent_go Roadmap：可靠地产出可合并交付物
 
 > 版本：v4.7
-> 更新日期：2026-10-15（新增阶段十五「Worker 选型与有界无人值守」：成熟度评估 v1.0 + L2 需求草稿 v0.1，全部 `proposed`；不改现有主链路）
-> 当前阶段：M0-M4、M4.5（模型池化，hard 94.4%）已 `accepted`；本地模型管理 P0（只读管理面）已落地（2026-10-05）；阶段八（诊断数据面）、谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1-W4 已交付；阶段 C C1/C2/C3 + C4 KnowledgeStore A/B smoke 与葬礼回写链路已落地；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已 `accepted（有条件）`（B1-B8 全部落地，Go 套餐评估待额度重置）；**阶段十五「Worker 选型与有界无人值守」`proposed`（2026-10-15，U1–U6）**
+> 更新日期：2026-10-26（新增阶段十六「企业组织面与工作流对接」：ENT-1–6 全部 `proposed`，不改现有主链路；依据＝企业落地审计与竞品调研 2026-10-26。同日二次补充：WorkBuddy 品类调研——ENT-4 扩事件触发器/IM 审批通道/连接器目录、新增 ENT-7 场景包产品化并与 U6 合流、ENT-5 增 wiki MCP 底座。上一版本 2026-10-15 新增阶段十五）
+> 当前阶段：M0-M4、M4.5（模型池化，hard 94.4%）已 `accepted`；本地模型管理 P0（只读管理面）已落地（2026-10-05）；阶段八（诊断数据面）、谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1-W4 已交付；阶段 C C1/C2/C3 + C4 KnowledgeStore A/B smoke 与葬礼回写链路已落地；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已 `accepted（有条件）`（B1-B8 全部落地，Go 套餐评估待额度重置）；**阶段十五「Worker 选型与有界无人值守」`proposed`（2026-10-15，U1–U6；U1 锦标赛基建已落地）**；**阶段十六「企业组织面与工作流对接」`proposed`（2026-10-26，ENT-1–7）**
 > 产品主线：用户输入一次开发任务，agent_go 最终交付一个可审查、可合并的 PR。
 > 北极星目标：**全自主交付（渐进自治）**——把人工介入从每个环节降到只剩「例外点」，而非追求人类完全不参与。
 > Goal/Loop 调研输入：[archive/reference/research-goal-loop-mechanism-2026-08-08.md](archive/reference/research-goal-loop-mechanism-2026-08-08.md)
@@ -769,7 +769,7 @@ bench 读数）、[L2 需求草稿 v0.1](design/l2-bounded-unattended-requiremen
 | U3 | 无进展加固 | `proposed` | watchdog v2（轮级 no-progress/重复动作）+ `dup≥3` 合成负反馈 + 工具历史 pin |
 | U4 | 双验证 | `proposed` | 复用 §7.15 Spec-to-Test 的**冻结验收测试**（ADR-012，默认关）作为独立 oracle + 通用 probe 复跑 + 独立复核；`judge != candidate` |
 | U5 | Jev 决策门接入 | `proposed`（需 ADR） | 权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更 |
-| U6 | L2 白名单试点 | `proposed` | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2% |
+| U6 | L2 白名单试点 | `proposed` | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2%；交付物含**场景包产品化**（ENT-7：三类场景一键封装，对标 WorkBuddy 技能包模式，2026-10-26 补入——试点数据直接成为包内容） |
 
 **变更门禁回答**（§2.2）：①提高 AD？U1–U4 直接作用于交付率与假成功，U6 是产品目标本身。②降低 Cost/AD？
 U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工/失败率？U3/U4/U5 分别治无进展、验证
@@ -777,6 +777,26 @@ U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工
 故障面？全部默认关/影子先行；U5 需 ADR；merge 永远是人工例外点。
 
 **边界**：本条不改变 M1–M4 主链路；不承诺开放 feature 开发与无人值守 merge；行业数据口径见评估文档 §7。
+
+## 7.17 阶段十六：企业组织面与工作流对接（proposed，2026-10-26）
+
+目标：把「私有化、可审计、模型无关的交付编排层」从单机形态推进到**部门级（10–50 人）企业工作流**——补齐横切组织面（身份/问责）与域级 adapter，使五大企业能力域（需求/架构/过程/质量/数据治理）可经既有标准对接面（MCP Server/Client、CLI JSON、Web API、文件契约）接入，不改主交付链路。
+
+依据：[企业落地审计与竞品调研 2026-10-26](in/enterprise-landing-audit-20261026.md)——市场侧（Gartner 2026 企业级 AI 编码代理新品类、约 $10B 年化；OpenHands Enterprise「Agent Control Plane」同赛道且无垄断者；国内编排级平台空缺）＋能力侧（五域对接审计：内侧建成、外侧缺 adapter）＋理论侧（多智能体组织讨论稿 2026-10：三层分离——协调可涌现/工件单一事实源/问责必须设计；责任链终止于人类）＋品类侧（§8 WorkBuddy 调研：技能包/触发器/IM 审批三模式借鉴，2026-10-26 二次补充）＋知识侧（§9 wiki MCP：ENT-5 一源两视图与收割通道底座）。需求全文见 PRD §4.11（F-ENT 组）。
+
+| # | 事项 | 状态 | 说明 |
+|---|---|---|---|
+| ENT-1 | 身份与多用户底座 | `proposed`（需 ADR） | OIDC/SAML SSO + RBAC（admin/viewer 外增 operator/approver）+ 审计导出（任务/决策/审批/成本四类）；身份进入 metering/decision_log/web_audit 全链路——HI 指标可归属的前提；企业采购 P0 硬门槛。现有 token 双角色机制为地基 |
+| ENT-2 | 责任注册表 | `proposed`（需 ADR，数据契约变更） | agent/子代理创建时同步登记：发起人/任务域/权限边界（引用 ADR-011 两轴）/升级路径（指向人类例外点）→ events 流可检索；讨论稿设计清单中唯一完全空白的构件，实施成本低（数据管道现成）；责任链终点必须是人类 |
+| ENT-3 | 角色章程与扩展角色卡 | `proposed` | agents/<type>.json 升格为章程（版本管理+变更审批）；新增四张第二层角色卡（BA/PMO/DevOps/知识管家，纯配置层复用 role_skill_map）；问责面角色明确不映射为 agent（由 ENT-1/2 机制承载） |
+| ENT-4 | 企业集成 adapter | `proposed` | 工单：Jira/GitLab 至少其一接 issue_link（复用 ADR-015 平台无关事件模型，默认关）；质量：verify_chain 挂企业扫描器（静态/SBOM/安全）；规范注入走 MCP client 不另建通道；**事件触发器**（issue/CI/定时→看板队列，无人值守前提，2026-10-26 补入）；**IM 审批通道**（例外点审批经飞书/钉钉卡片，AAMP 绑定状态机参考，不做 IM 任务入口）；**连接器目录**（MCP server/adapter 清单面）；全部可独立禁用，IM 断链退回 Web 台 |
+| ENT-5 | 知识治理收口 | `proposed`（重约挂 T07 触发线） | problems/decision_log 增 owner+有效期字段（补全半衰期保鲜契约）；人读视图（一源两视图，**底座＝wiki MCP 方案**：wiki-template 起 agent_go 独立 vault，Obsidian 人读+MCP agent 读，problems 收割走 propose 通道——审计 §9）；KnowledgeStore 重约按 T07 口径（30 条/带解法 13 条积累中，两轮 ROLLBACK 为当前基线）；元知识保鲜归知识管家 |
+| ENT-6 | 部署打包 | `proposed` | Docker/systemd 部署单元 + 单机→部门级并发画像与资源基线；不承诺 HA/多实例 |
+| ENT-7 | 场景包产品化（2026-10-26 补入，WorkBuddy 技能包模式） | `proposed` | L2 白名单三类封装为一键场景包（spec 模板+worker 配置+验证集+门禁阈值+成本基线，`run --pack` 级门槛，新环境首单 ≤10 分钟）；首批 ci-repair/dep-upgrade/test-backfill **与 U6 同批场景**，试点数据直接反哺；包有版本、门禁不静默变更、离线可分发；需求见 PRD F-ENT-7 |
+
+**变更门禁回答**（§2.2）：①提高 AD？ENT-4 验证链企业扫描器直接治假成功（false-success≤2% 是 L2 门之一）；ENT-5 知识注入已在 A/B 中证 ADR 0.914→0.983（成本门未过，重约待知识库积累）。②降低 Cost/AD？ENT-4/5 降低人审与重试成本；ENT-1 使成本可按人/部门归属，是成本治理前提。③降低人工/失败率？ENT-1/2 使 HI 可归属可度量（无身份则指标失真）；ENT-5 人读视图降审查时间。④真实场景与验收？落地三档判定（审计 §5）：单机试点＝今天可用、部门级＝补 ENT-1/4/6、组织级＝明确不支持；首个企业场景包＝U6 白名单三类。⑤复杂度/故障面？全部不改主交付链路（adapter/配置/注册表层）；ENT-1 为新增横切面、ENT-2 为数据契约变更，均须 ADR；全部默认关/独立交付，与 U1–U4 不抢关键路径。
+
+**边界**：不承诺组织级（500+ 工程师）铺开与无人值守 merge；不新建 agent 专用知识库（一源两视图）；问责面基础设施化、不做进 agent。与阶段十五合流点：**U5（Jev 决策门）＝问责层的 agent 侧接口；U6（L2 白名单）＝额度表+例外点的最小组织验证、首个可售场景包**——ENT 组为其提供组织面前提。**架构视图**：[architecture.md §S10 三平面与角色-知识同址架构](architecture.md)（2026-10-26 review——ENT/U 组在三平面上的投影与四条架构红线）。
 
 ## 8. 扩展能力决策门
 
@@ -896,6 +916,7 @@ Goal 分为 Goal Contract、Goal Recommendation、Goal Policy 和 Goal Evidence 
 | 文档与代码漂移 | PRD/roadmap/catalog 与实现脱节，决策依据失真 | doc-sync 规则强制（接口变更同步 spec.md、契约变更新增 ADR）；review 时抽查 |
 | worker 供应商锁定/版本漂移 | 换模型即换能力基线，历史对比失效 | 锦标赛保留影子臂；版本变化=重跑基线（G1 版本纪律） |
 | 无人值守越界 | 无门禁自动合并/部署导致生产事故 | merge 永远人工例外点；`delivery.merge_strategy` 不自动触发；P0 即回退（§7.16 U6） |
+| 企业对接面扩大 | adapter/身份/多用户引入新故障面与安全面（SSO 配置错误、adapter 越权、IM 审批入站伪造） | 全部默认关、可独立禁用且禁用后与现状一致；ENT-1 横切面与 ENT-2 数据契约均须 ADR；IM 通道走绑定状态机（pending→ready 幂等）+来源校验，断链退回 Web 台；问责面基础设施化不做进 agent（§7.17） |
 
 ## 11. 当前决策
 
@@ -920,6 +941,7 @@ M0 产品契约与指标冻结  ✅ accepted
   -> 阶段 E Spec-as-Source  仅试点
   -> 阶段十三 多 Backend 架构  ✅ accepted（有条件，B1-B8 全部落地；Go 套餐评估待额度重置）
   -> 阶段十五 Worker 选型与有界无人值守  → proposed（U1–U6；入口＝U1 锦标赛）
+  -> 阶段十六 企业组织面与工作流对接    → proposed（ENT-1–7；与 U5/U6 合流；不改主链路）
 ```
 
 下一阶段推进队列（2026-09-05 重排，按优先级）：
@@ -941,6 +963,17 @@ M0 产品契约与指标冻结  ✅ accepted
    同一门禁下对比主/影子/自托管 worker（判据 AD/HI/失败形态/$/pass，**不比 SWE-bench 分**）；
    结果直接决定 L2 试点 worker 选型。需求与门槛见 [L2 需求草稿](design/l2-bounded-unattended-requirements-20261015.md)，
    行业与自栈证据见 [Worker 成熟度评估](design/worker-agent-maturity-assessment-20261015.md)。
+
+10. **阶段十六入口 ENT-1/ENT-2（proposed，2026-10-26）**：身份与多用户底座（OIDC SSO+RBAC+审计导出，
+    企业落地 P0 硬门槛，新增横切面须 ADR）与责任注册表（agent spawn 同步登记→events 流，数据契约变更
+    须 ADR，实施成本低）。依赖审计见 [enterprise-landing-audit-20261026](in/enterprise-landing-audit-20261026.md)，
+    需求见 PRD §4.11。ENT-3 角色卡与 ENT-5 知识 owner 字段可随 ENT-1/2 顺路小步交付；ENT-4/6 等部门级
+    试点需求触发。**2026-10-26 二次补充（WorkBuddy 品类调研，审计 §8/§9）**：ENT-4 扩为五通道
+    （+事件触发器、飞书/钉钉 IM 审批〔AAMP 绑定状态机参考〕、连接器目录）；新增 ENT-7 场景包产品化
+    并与 U6 合流；ENT-5 人读视图底座定为 wiki MCP 方案；ENT-4 立即可做的第一步＝wiki MCP 配置级接入
+    dogfood 路径（`mcp_servers` 一条配置，tool_filter 只读三工具）。**落地编排与 UI 配套评估**见
+    [task-list-2026-10-26](task-list-2026-10-26.md)（四轨道并行：问责两链 ADR 先行／工件五件全并行／
+    入口面小串行／挂靠触发；UI 总判断＝无新产品表面，唯一结构性改动＝鉴权层）。
 
 **等外部窗口（到点触发，不占当前排期）**：
 - Go 套餐额度重置（~09-15）后评估 opencode qwen3.8 臂。**核账（2026-10-05）**：窗口已过，`eval_suite/` 中仍无 qwen3.8 臂记录 ⇒ 该项**到点未执行**，现可直接提上（前置＝额度/环境，与 swe-eval 批期错开）。

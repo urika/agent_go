@@ -1,0 +1,48 @@
+# agent_go Web 操作台 systemd 单元
+# 安装：sudo cp deploy/agent_go.service /etc/systemd/system/
+#       sudo systemctl daemon-reload && sudo systemctl enable --now agent_go
+#
+# 前置：pip install -e .（或容器部署，见 deploy/README.md）；
+#       环境变量经 EnvironmentFile 注入（AGENT_GO_API_KEY 等，文件权限 600）。
+
+[Unit]
+# 网络就绪后再起：web 台要绑定端口、任务执行要出网调 LLM API
+Description=agent_go web console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# 专用低权用户运行（不得 root：任务会执行 LLM 生成的验证命令，虽有白名单过滤，
+# 进程权限仍按最小化原则收敛）。用户需预先创建并对仓库目录有写权限
+User=agentgo
+Group=agentgo
+
+# WorkingDirectory 放在专用工作区而非用户家目录：所有 run 传入的 repo 路径按绝对路径解析，
+# 此处只是进程的稳定工作目录与相对路径兜底；~/.agent_go 数据目录跟随 User 的 HOME，不受此影响
+WorkingDirectory=/srv/agent_go
+
+# web 子命令常驻服务；--port 8091 为 CLI 默认端口（显式写出便于运维检索）。
+# 不加 --host：默认绑定 127.0.0.1，仅限本机/反向代理可达——LAN 访问必须置于代理之后
+# 并按 ADR-016 做 SSO+受信身份头，严禁直接 0.0.0.0 暴露
+ExecStart=/usr/local/bin/agent_go web --port 8091
+
+# on-failure 而非 always：正常 stop/restart 不再拉起，仅异常退出（非零码/被信号杀）重启；
+# 配合 StartLimitBurst 防崩溃循环
+Restart=on-failure
+RestartSec=5
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# API key 走环境文件而非写进单元文件（单元文件全局可读，env 文件可收 600 权限）
+EnvironmentFile=-/etc/agent_go/agent_go.env
+
+# 基础加固：verify 命令白名单之外再叠一层内核边界
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

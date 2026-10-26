@@ -30,6 +30,7 @@ class DecisionEvent:
     evidence_refs: 决策依据（baseline/任务/失败模式路径列表）
     expected_impact: 预期影响（量化目标方向）
     confirmer: 确认者（cli / web:admin / token 哈希前缀）
+    owner: 知识域归属（T-B1，confirmer 之外的决策知识 owner，可选）
     actual: 复跑后实际结果（后续回填，初始空）
     source: 来源命令（eval insight / router recommend / config put / profile activate / merge）
     """
@@ -38,6 +39,7 @@ class DecisionEvent:
     evidence_refs: list[str] = field(default_factory=list)
     expected_impact: str = ""
     confirmer: str = ""
+    owner: Optional[str] = None
     actual: str = ""
     source: str = ""
     ts: str = ""
@@ -59,6 +61,7 @@ def record_decision(
     evidence_refs: Optional[list[str]] = None,
     expected_impact: str = "",
     confirmer: str = "",
+    owner: Optional[str] = None,
     source: str = "",
 ) -> DecisionEvent:
     """追加写入一条决策记录。失败不中断主流程。"""
@@ -68,6 +71,7 @@ def record_decision(
         evidence_refs=list(evidence_refs or []),
         expected_impact=expected_impact,
         confirmer=confirmer,
+        owner=owner,
         source=source,
     )
     record = asdict(event)

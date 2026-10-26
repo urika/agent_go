@@ -23,6 +23,7 @@ from .metrics import collect_timing, collect_change_stats, collect_merge_result
 from .artifacts import ARTIFACT_DIR_NAME
 from .events import emit_event
 from . import diag
+from . import watchdog_v2
 # 解耦原则：evaluator 是可选增强，不静态 import（避免核心模块强绑增强模块的传递依赖）。
 # 改为调用点（_verify_changes 内 evaluator_enabled 守卫后）动态 import。
 
@@ -1038,12 +1039,15 @@ def _build_repair_prompt(
     scope_violation: Optional[dict] = None,
     readonly_review: Optional[dict] = None,
     knowledge_context: Optional[dict] = None,
+    no_progress_feedback: str = "",
 ) -> str:
     """构建增强的修复提示词，注入完整失败上下文（Phase 1 验证循环）。
 
     包含：
     - 历史经验（C4 KnowledgeStore：跨任务失败记忆，可开关，A/B 实验臂）——
       紧随 TASK.md，与快照冻结配合构成逐轮字节一致的稳定前缀（保 KV-cache）
+    - 无进展警示（U3 watchdog v2：连续 N 轮无 diff 变化的合成负反馈，
+      no_progress_confirmed 时由 watchdog_v2.build_no_progress_feedback 生成）
     - 范围偏差（L1 Scope Compliance）：越界改动 / 遗漏改动的文件级对比
     - 失败命令及其 stdout/stderr 输出
     - 当前 git diff（让 Claude 看到自己改了什么）
@@ -1067,6 +1071,12 @@ def _build_repair_prompt(
     else:
         parts.append(f"## ⚠️ 验证失败 - 第 {attempt}/{max_retries} 次修复重试")
     parts.append("")
+
+    # U3 watchdog v2：无进展合成负反馈（连续 N 轮无 diff 变化时注入，
+    # 置于失败头之后——策略级元指令，先于失败细节，保证显著性）
+    if no_progress_feedback.strip():
+        parts.append(no_progress_feedback.strip())
+        parts.append("")
 
     # ── L1 范围合规：文件级偏差（SDD 设计意图验证）──
     if scope_violation and not scope_violation.get("compliant", True):
@@ -1262,7 +1272,10 @@ def _load_verify_state(task_dir: Path, sub_id: str) -> Optional[dict]:
 
 # verify_state.json 稳定契约版本（B5=b 收口：前向兼容 KnowledgeStore）。
 # v2：+ schema_version / reflexion_triggered（B5 Reflexion 阈值化后明确根因来源）。
-VERIFY_STATE_SCHEMA_VERSION = 2
+# v3：+ streak / tool_history（U3 watchdog v2 无进展加固：轮级 no-progress 计数
+#     打标 + 工具历史 pin，见 agent_go/watchdog_v2.py；字段只增不改，旧读取方
+#     用 .get 访问不受影响）。
+VERIFY_STATE_SCHEMA_VERSION = 3
 
 
 def _persist_verify_state(
@@ -1277,6 +1290,8 @@ def _persist_verify_state(
     failure_analysis: str = "",
     effective_strategy: str = "",
     reflexion_triggered: bool = False,
+    streak: Optional[dict] = None,
+    tool_history: Optional[list] = None,
 ) -> None:
     """持久化验证状态到 verify_state.json（稳定契约，schema_version 版本化）。
 
@@ -1285,6 +1300,8 @@ def _persist_verify_state(
         有界 Reflexion 的产物写入，供下游 KnowledgeStore 消费。
       - schema_version 固定契约；reflexion_triggered 标记根因是否来自
         readonly_review（阈值化 Reflexion），供 KnowledgeStore 判断来源可信度。
+    U3 watchdog v2（v3 契约）：
+      - streak 传入时写入；tool_history 非空时写入（旧调用方/无信号轮不产生新键）。
     """
     from datetime import datetime
     path = _verify_state_path(task_dir, sub_id)
@@ -1302,6 +1319,10 @@ def _persist_verify_state(
         "reflexion_triggered": reflexion_triggered,
         "last_updated": datetime.now().isoformat(),
     }
+    if streak is not None:
+        state["streak"] = streak
+    if tool_history:
+        state["tool_history"] = tool_history
     try:
         path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
@@ -1716,6 +1737,18 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
     _diff_stat_revert_threshold = int(_cfg.get("verification", {}).get(
         "revert_threshold", 2))
 
+    # U3 watchdog v2（无进展加固，默认开）：轮级 no-progress 计数阈值
+    # verification.no_progress_streak（默认 3）。仅在 diff_stat_hash 可得
+    # （子任务有 base_commit）时激活；只打标 + 注入负反馈，不终止不阻断。
+    _no_progress_streak_threshold = int(
+        (_cfg.get("verification", {}) or {}).get(
+            "no_progress_streak", watchdog_v2.DEFAULT_NO_PROGRESS_STREAK)
+        or watchdog_v2.DEFAULT_NO_PROGRESS_STREAK)
+    _wd_streak: Optional[dict] = None
+    _wd_tool_history: list = []
+    _wd_command_names: dict = {}
+    _wd_feedback = ""
+
     # C3 局部重规划（PRD F-VERIFY-6 受控策略升级）：无进展信号（verify_revert /
     # verify_divergence / 失败模式重复）时生成一次 Plan 拆分建议并受控执行。
     # 契约：最多一次、继承父预算（同一 sub_id 计量，L2 上限继续约束）、记录
@@ -1945,6 +1978,11 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                 ]
                 logger.info(f"从 verify_state.json 恢复: 已尝试 {saved_attempts} 次, "
                             f"截断 verification_results: {len(saved_results)}→{len(verification_results)}")
+                # U3 watchdog v2：恢复 streak/tool_history（旧格式 verify_state 无
+                # 这些键 → 中性默认值，不报错）；command_names 从持久化的
+                # verification_results 尽力重建（负反馈点名用，fail-open）。
+                _wd_streak, _wd_tool_history, _wd_command_names = \
+                    watchdog_v2.restore_watchdog_state(saved_state)
 
         console.emit("subtask_activity", {"sub_id": sub_id, "activity": "Verifying changes"})
 
@@ -2012,7 +2050,8 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                 _persist_verify_state(
                     task_dir, sub_id, verification,
                     retry_count, max_retries,
-                    verification_history, verification_results)
+                    verification_history, verification_results,
+                    streak=_wd_streak, tool_history=_wd_tool_history)
 
             # S12-P1 G8 模式：验证命令被安全门禁拒绝 → 直接判定失败并短路，
             # 跳过修复重试（不调用修复逻辑、不增加 retry_count；resume 亦不重复修复）。
@@ -2137,7 +2176,8 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                     _persist_verify_state(
                         task_dir, sub_id, verification,
                         retry_count, max_retries,
-                        verification_history, verification_results)
+                        verification_history, verification_results,
+                        streak=_wd_streak, tool_history=_wd_tool_history)
 
             # 3. 全部通过 → 退出（ISSUE-32：验证通过但存在超范围改动时记录审计）
             if all_pass:
@@ -2284,18 +2324,67 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                     if _attempt_local_replan("failure_pattern_repeat", failed_cmds, failed_outputs):
                         continue
 
-            # 回退/振荡检测（workflow-vs-subagent 改进 B-回退）：
-            # 验证失败时计算 worktree 的**累积** diff stat hash（相对子任务基座）。
-            # 若同一状态已出现 ≥ revert_threshold 次（即本次是第 threshold+1 次见到），
-            # 说明 agent 撤回修复或修复无实际效果（循环振荡）→ 立即终止，不浪费剩余
-            # 重试预算。确定性信号（纯 git diff --stat），零误报。
+            # 回退/振荡检测（workflow-vs-subagent 改进 B-回退）+ U3 watchdog v2
+            # 共用信号：验证失败时计算 worktree 的**累积** diff stat hash（相对
+            # 子任务基座）。确定性信号（纯 git diff --stat），零误报。
             # 仅当 _base_commit 已知时启用（真实 pipeline 注入；单元测试/直接调用
             # 无基座时跳过，避免误判——累积 diff 对比只在有明确基座时才有意义）。
             _revert_base = _cfg.get("_base_commit", "") if isinstance(_cfg, dict) else ""
             _cur_stat_hash = ""
             if _revert_base:
                 _cur_stat_hash = _diff_stat_hash(worktree, _revert_base)
-                if _cur_stat_hash and _diff_stat_hashes.count(_cur_stat_hash) >= _diff_stat_revert_threshold:
+
+            # U3 watchdog v2（无进展加固，默认开）：轮级 no-progress 计数 +
+            # dup≥3 合成负反馈 + 工具历史 pin。连续 no_progress_streak 轮（默认 3）
+            # diff_stat_hash 不变且 failure_pattern 相同 → no_progress_confirmed，
+            # 下一轮修复 prompt 注入负反馈（watchdog_v2.build_no_progress_feedback）。
+            # 与既有 verify/retry 通道正交（F-VERIFY-4/5 语义）：不杀进程、不阻断、
+            # 不改状态机——只打标（verify_state streak/tool_history）+ 注入负反馈。
+            # 置于回退检测终止判定**之前**：默认 revert_threshold=2 与 streak=3 在
+            # 同一轮命中时，先打标/持久化再让回退检测终止（保证标记落盘）。
+            # 仅在 _cur_stat_hash 可得（有 base_commit）时激活；旧格式
+            # verify_state 无这些键时 restore 已回中性默认值。
+            if _cur_stat_hash:
+                _wd_pattern = watchdog_v2.derive_failure_pattern(failed_cmds)
+                _wd_streak = watchdog_v2.update_no_progress_streak(
+                    _wd_streak, _cur_stat_hash, _wd_pattern,
+                    threshold=_no_progress_streak_threshold)
+                _wd_tool_history = watchdog_v2.record_tool_round(_wd_tool_history, cmds)
+                for _wd_cmd in cmds:
+                    _wd_command_names[watchdog_v2.command_hash(_wd_cmd)] = _wd_cmd
+                _wd_repeated_cmds = [
+                    {"command": _wd_command_names.get(it["hash"], f"#{it['hash']}"),
+                     "count": it["count"]}
+                    for it in watchdog_v2.detect_repeated_tools(_wd_tool_history)
+                ]
+                _wd_feedback = watchdog_v2.build_no_progress_feedback(
+                    _wd_streak, _wd_repeated_cmds)
+                if _wd_streak.get("no_progress_confirmed"):
+                    logger.warning(
+                        f"[watchdog_v2] {sub_id} 连续 {_wd_streak['count']} 轮无进展"
+                        f"（diff_stat_hash={_cur_stat_hash} 不变），"
+                        f"下一轮修复注入合成负反馈")
+                    log_event(logger, "no_progress_confirmed", {
+                        "sub_id": sub_id, "attempt": retry_count,
+                        "streak": _wd_streak["count"],
+                        "diff_stat_hash": _cur_stat_hash,
+                        "repeated_tools": len(_wd_repeated_cmds),
+                        "max_retries": max_retries,
+                    })
+                if task_dir:
+                    _persist_verify_state(
+                        task_dir, sub_id, verification,
+                        retry_count, max_retries,
+                        verification_history, verification_results,
+                        streak=_wd_streak, tool_history=_wd_tool_history)
+            else:
+                _wd_feedback = ""
+
+            # 回退/振荡检测：若同一 hash 已出现 ≥ revert_threshold 次（即本次是
+            # 第 threshold+1 次见到），说明 agent 撤回修复或修复无实际效果
+            # （循环振荡）→ 立即终止，不浪费剩余重试预算（hash 已在上方计算）。
+            if _revert_base and _cur_stat_hash:
+                if _diff_stat_hashes.count(_cur_stat_hash) >= _diff_stat_revert_threshold:
                     # C3 局部重规划：终止前给一次拆分修复机会（最多一次，受控）
                     if _attempt_local_replan("verify_revert", failed_cmds, failed_outputs):
                         continue
@@ -2317,8 +2406,7 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                         "reason": "worktree 状态重复出现（循环振荡），提前终止",
                     })
                     break
-                if _cur_stat_hash:
-                    _diff_stat_hashes.append(_cur_stat_hash)
+                _diff_stat_hashes.append(_cur_stat_hash)
 
             # S10 成本控制 L2：子任务累计成本上限（跨重试，防修复循环烧钱）。
             # 每次修复前读取 metering.jsonl 中该子任务累计 cost，超 per_subtask_budget×系数则
@@ -2454,7 +2542,8 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                             verification_history, verification_results,
                             failure_analysis=readonly_review.get("root_cause", ""),
                             effective_strategy=readonly_review.get("suggestions", ""),
-                            reflexion_triggered=True)
+                            reflexion_triggered=True,
+                            streak=_wd_streak, tool_history=_wd_tool_history)
 
             # C4 KnowledgeStore 历史经验注入（可开关，A/B 实验臂；默认关闭）。
             # 从 Problem/deviation/verify_state 提取跨任务失败记忆，fail-open。
@@ -2491,7 +2580,8 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                 semantic_feedback=semantic_feedback,
                 scope_violation=scope_violation,
                 readonly_review=readonly_review,
-                knowledge_context=knowledge_context)
+                knowledge_context=knowledge_context,
+                no_progress_feedback=_wd_feedback)
 
             # 修复执行带硬超时（verification.retry_timeout，按 difficulty 弹性缩放）：
             # 倍数/封顶/本地模型 ×2 规则统一收口在 backends.dispatch.repair_timeout。
