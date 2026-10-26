@@ -212,3 +212,25 @@ def sync_problems(problems_path: Path | str, *, config: Optional[dict[str, Any]]
     if changed:
         _save(path, problems)
     return summary
+
+
+def _issue_sync_entrypoint(config: Optional[dict[str, Any]], problems: "Path | str",
+                           **kwargs: Any) -> Any:
+    """平台分派（T-C2，ENT-4）：`issues.platform=gitlab` → GitLab 联动；否则 GitHub（既有路径）。
+
+    纯分派，不改变既有 GitHub 行为：
+      - platform 取 `issues.platform`（"github" 默认 / "gitlab"）；未知值回退 GitHub 并警告。
+      - 共有参数 task_id/dry_run/limit 透传；repo 仅 GitHub 有效
+        （GitLab 项目取 `issues.gitlab_project`，由 sync_gitlab 自行校验）。
+      - 返回值随平台入口而异：GitHub → 汇总 dict（sync_problems）；GitLab → details 列表（sync_gitlab）。
+    """
+    platform = str((config or {}).get("issues", {}).get("platform") or "github").strip().lower()
+    if platform == "gitlab":
+        from .issue_link_gitlab import sync_gitlab
+        return sync_gitlab(problems, config=config,
+                           dry_run=bool(kwargs.get("dry_run", True)),
+                           task_id=str(kwargs.get("task_id", "") or ""),
+                           limit=int(kwargs.get("limit") or DEFAULT_LIMIT))
+    if platform not in ("", "github"):
+        logger.warning("[issue_link] 未知 issues.platform=%s（回退 GitHub）", platform)
+    return sync_problems(problems, config=config, **kwargs)

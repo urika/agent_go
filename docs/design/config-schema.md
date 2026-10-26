@@ -110,6 +110,7 @@ Plan 生成专用 API 配置。非空时**完全覆盖** `plan_api`（Planner �
 | `fork_retry` | bool | `false` | ADR-010 阶段 3：修复重试续跑 backend 上次会话（省冷启动 token），仅对声明 `supports_fork_retry` 的 backend 生效（当前 opencode）；默认关闭保测量口径 |
 | `readonly_review` | object | `{enabled:false}` | 独立只读审查 subagent（两阶段审查，见下） |
 | `architecture_review` | object | `{enabled:false}` | 架构合规独立审查（见下） |
+| `scanners` | list | `[]` | T-C3/ENT-4 企业扫描器质量通道（`verify_chain.run_external_scanners`）：`[{name, command, blocking}]`，空 = 功能关；command 逐条过 `_is_safe_verification_command` 白名单，blocking 扫描未通过 → 零 LLM 成本短路判失败 |
 
 ### `verification.readonly_review`（独立只读审查 subagent）
 

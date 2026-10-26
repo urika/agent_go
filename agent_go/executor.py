@@ -22,6 +22,7 @@ from .git_utils import _worktree_create, init_git_repo
 from .metrics import collect_timing, collect_change_stats, collect_merge_result
 from .artifacts import ARTIFACT_DIR_NAME
 from .events import emit_event
+from .responsibility_registry import build_registry_entry, log_registry_event
 from . import diag
 from . import watchdog_v2
 # 解耦原则：evaluator 是可选增强，不静态 import（避免核心模块强绑增强模块的传递依赖）。
@@ -3265,6 +3266,23 @@ def run_subtask(task_id, subtask, repo, task_dir, logger, upstream_worktrees=Non
         return backend_cls().run(_backend_ctx)
 
     _backend_name = resolve_backend_name(_eff_cfg, subtask, headless, _is_simple)
+
+    # ENT-2 责任注册表首切片（ADR-017，Proposed）：spawn 同步登记——先于 worker 进程
+    # 启动把四元组（谁/在哪/凭什么/失控找谁）落进 events 流。permission_ref 引用
+    # worker 路由摘要（backend + difficulty/cognitive 两轴模型）；escalation_path 默认
+    # 终点到失败审查例外点。首切片 fail-open：登记失败仅 warning + 结果标
+    # registry_missing，不阻断 spawn；ADR Accepted 后按决策 2 切 fail-closed。
+    _registry_entry = build_registry_entry(
+        task_id=task_id, subtask_id=sub_id,
+        initiator=str(_eff_cfg.get("_initiator") or "cli"),
+        domain=task_id,
+        permission_ref=(f"backend:{_backend_name}|difficulty:{difficulty}"
+                        f"|cognitive:{_cognitive_mode}|model:{routed_model or '-'}"),
+        escalation_path="failure_review",
+        backend=_backend_name, model=routed_model or "",
+    )
+    _registry_ok = log_registry_event(logger, task_dir, _registry_entry)
+
     if _backend_name == "agent_loop":
         # 解耦：AgentLoop 是可选增强（方案 C 混合策略），
         # 模块加载或执行失败时回退到传统 claude -p 路径，不中断任务。
@@ -3598,6 +3616,9 @@ def run_subtask(task_id, subtask, repo, task_dir, logger, upstream_worktrees=Non
             "replan": verify_results.get("replan") if isinstance(verify_results, dict) else None,
             # S12-P1 G4：budget_mode=degrade 降档模型产出标记
             "degraded": bool(_is_degraded),
+            # ENT-2 首切片（ADR-017）：spawn 责任登记未落盘（fail-open 标记，
+            # 不阻断执行；ADR Accepted 后该路径改 fail-closed）
+            "registry_missing": not _registry_ok,
             # C4：轮级看门狗 advisory（重复轮检测，仅供参考不干预）
             "loop_detected": bool(_wd_state.get("loop_detected")),
             # spec-to-test（ADR-012）：冻结验收测试注入事实（未启用为 None）

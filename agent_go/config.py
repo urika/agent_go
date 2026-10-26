@@ -99,6 +99,11 @@ DEFAULT_CONFIG = {
             "max_tokens": 2048,
             "timeout_ms": 90000,
         },
+        # T-C3/ENT-4 企业扫描器质量通道（verify_chain.run_external_scanners）：
+        # [{name, command, blocking}]，空列表 = 功能关。command 逐条过
+        # _is_safe_verification_command 白名单——bandit/pip-audit 裸二进制
+        # 不在白名单，须用 python3 -m bandit / python3 -m pip_audit 模块形式。
+        "scanners": [],
     },
     "goal": {
         "enabled": False,               # 是否在 TASK.md 注入 goal 指令（--goal 开启）

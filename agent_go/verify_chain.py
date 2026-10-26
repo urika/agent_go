@@ -16,12 +16,21 @@
   时的确定性兜底。
 
 用法（opt-in）：config.json 中 `evaluator.strategy = "chain"`。
+
+企业扫描器质量通道（T-C3 / ENT-4）：`verification.scanners` 配置外部扫描器
+（bandit / pip-audit 等企业安全与质量扫描），在语义评估前执行；blocking
+扫描未通过 → 零 LLM 成本短路判失败（L2 门 false-success 遏制）。默认空
+列表 = 功能关。
 """
 import logging
 import re
+import shlex
+import subprocess
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+
+from .utils import _is_safe_verification_command
 
 # ═══════════════════════════════════════════════════════════════
 # 机械闸（吸收自 MechanicalHandler，适配 agent_go）
@@ -95,6 +104,134 @@ class MechanicalGate:
 
 
 # ═══════════════════════════════════════════════════════════════
+# 企业扫描器质量通道（T-C3 / ENT-4）
+# ═══════════════════════════════════════════════════════════════
+
+_STDERR_TAIL_LIMIT = 500
+
+
+def _scanner_entries(config: dict) -> List[dict]:
+    """读取 verification.scanners 配置（容错：缺键/类型错 → 空列表 = 功能关）。"""
+    section = config.get("verification") if isinstance(config, dict) else None
+    entries = section.get("scanners") if isinstance(section, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def run_external_scanners(config: dict, workdir, timeout: int = 120) -> Dict[str, Any]:
+    """ENT-4 企业扫描器质量通道：在语义评估前执行外部安全/质量扫描器。
+
+    配置（config.json `verification.scanners`，默认空列表 = 功能关）::
+
+        "verification": {
+          "scanners": [
+            {"name": "bandit",    "command": "python3 -m bandit -r agent_go", "blocking": false},
+            {"name": "pip-audit", "command": "python3 -m pip_audit",           "blocking": false}
+          ]
+        }
+
+    语义：
+    - 每条 command 逐条过 ``utils._is_safe_verification_command`` 白名单；
+      不安全 → 该扫描器 status="rejected"（记录 reason），**不执行**；
+    - subprocess 执行（capture_output/text/timeout，不降级 shell=True，
+      与 executor 验证命令同一执行口径；timeout 为单条子命令超时）；
+      超时/异常 → status="error"，**不抛出**（扫描器故障不打断验证链）；
+    - passed = (status == "executed" and exit_code == 0)；
+    - all_passed：全部扫描器 passed（空列表 → True，功能关 = 零影响）；
+    - blocking_failed：任一 blocking 扫描器未通过（fail/error/rejected 均
+      fail-closed——显式配置的阻断门无法运行时不得静默变为通过）。
+
+    返回::
+
+        {"results": [{"name", "command", "exit_code", "passed", "blocking",
+                      "duration_sec", "stderr_tail"(≤500字), "status",
+                      "reason"(仅 rejected)}],
+         "all_passed": bool, "blocking_failed": bool}
+
+    建议调用点（executor 侧接线由主会话负责）：shell 验证命令通过后、
+    ``evaluator.evaluate`` 语义评估之前，直接调用本函数（ChainEvalStrategy
+    内部已内置同一顺序：机械闸 → 扫描器 → LLM 语义评估）。
+    """
+    results: List[dict] = []
+    for idx, entry in enumerate(_scanner_entries(config), start=1):
+        name = str(entry.get("name") or f"scanner-{idx}")
+        command = str(entry.get("command") or "").strip()
+        blocking = bool(entry.get("blocking", False))
+        item: Dict[str, Any] = {
+            "name": name,
+            "command": command,
+            "exit_code": None,
+            "passed": False,
+            "blocking": blocking,
+            "duration_sec": 0.0,
+            "stderr_tail": "",
+            "status": "executed",
+        }
+
+        # ── 安全门禁：逐条过白名单，不安全 → rejected，不执行 ──
+        safe, reason = _is_safe_verification_command(command)
+        if not safe:
+            item["status"] = "rejected"
+            item["reason"] = reason
+            results.append(item)
+            continue
+
+        # ── 执行（&& 链拆分逐条执行，与 executor 验证命令口径一致）──
+        start = time.time()
+        try:
+            exit_code, err = _run_scanner_command(command, str(workdir), timeout)
+            item["exit_code"] = exit_code
+            item["passed"] = exit_code == 0
+            item["stderr_tail"] = (err or "")[-_STDERR_TAIL_LIMIT:]
+        except subprocess.TimeoutExpired:
+            item["status"] = "error"
+            item["stderr_tail"] = f"timeout after {timeout}s"
+        except Exception as exc:  # 扫描器异常不允许打断验证链
+            item["status"] = "error"
+            item["stderr_tail"] = f"{type(exc).__name__}: {exc}"[:_STDERR_TAIL_LIMIT]
+        item["duration_sec"] = round(time.time() - start, 3)
+        results.append(item)
+
+    return {
+        "results": results,
+        "all_passed": all(r["passed"] for r in results),
+        "blocking_failed": any(r["blocking"] and not r["passed"] for r in results),
+    }
+
+
+def _run_scanner_command(command: str, cwd: str, timeout: int):
+    """执行单条扫描命令（支持 && 链短路），返回 (exit_code, stderr 拼接)。"""
+    exit_code, err = 0, ""
+    for part in (p.strip() for p in command.split("&&")):
+        if not part:
+            continue
+        proc = subprocess.run(shlex.split(part), cwd=cwd,
+                              capture_output=True, text=True, timeout=timeout)
+        exit_code = proc.returncode
+        err += proc.stderr or ""
+        if exit_code != 0:
+            break  # && 短路：前一条失败则整体失败
+    return exit_code, err
+
+
+def scanner_verdict(result: dict) -> str:
+    """纯函数：单条扫描器结果 → "pass" | "fail" | "skipped"（供验证链消费）。
+
+    - executed 且 exit_code==0 → "pass"；exit_code!=0 → "fail"；
+    - rejected（安全门禁拒绝，未执行）→ "skipped"；
+    - error（超时/异常）：blocking → "fail"（fail-closed），非 blocking →
+      "skipped"（咨询性扫描器的基础设施故障 ≠ 质量失败）。
+    """
+    status = result.get("status", "executed")
+    if status == "rejected":
+        return "skipped"
+    if status == "error":
+        return "fail" if result.get("blocking") else "skipped"
+    return "pass" if result.get("exit_code") == 0 else "fail"
+
+
+# ═══════════════════════════════════════════════════════════════
 # EvalStrategy：机械前置 + 委托 LLM 语义评估
 # ═══════════════════════════════════════════════════════════════
 
@@ -103,6 +240,13 @@ class ChainEvalStrategy:
 
     机械闸失败时零成本短路（cost_usd=0，不发起 LLM 调用）；
     通过时行为与 default 策略完全一致。
+
+    T-C3/ENT-4 扫描器步骤（内置于本策略，`verification.scanners` 为空时
+    零执行、行为不变）：机械闸通过后、LLM 语义评估前执行企业扫描器；
+    blocking 扫描未通过 → 同样零成本短路判失败，扫描结果随 verdict 附上
+    （`scanner_results`，审计用）。executor 侧若需独立调用，建议调用点为
+    shell 验证命令通过后、evaluate() 之前，直接调
+    ``verify_chain.run_external_scanners(config, worktree)``。
     """
     name = "chain"
     description = "机械前置层 + LLM 语义评估（AG-2，吸收 verification_chain L1）"
@@ -131,13 +275,36 @@ class ChainEvalStrategy:
                 "latency_ms": (time.time() - start) * 1000,
             }
 
+        # ── ENT-4 企业扫描器质量通道（T-C3）──
+        # scanners 为空 = 功能关（零执行零开销）；blocking 扫描未通过 →
+        # 零 LLM 成本短路判失败（L2 门 false-success 遏制）；非阻塞扫描
+        # 结果只随结果附上（审计），不改变语义评估结论。
+        scan = run_external_scanners(config, worktree)
+        if scan["blocking_failed"]:
+            culprit = next(r for r in scan["results"] if r["blocking"] and not r["passed"])
+            detail = (culprit.get("stderr_tail") or culprit.get("reason") or "")[:200]
+            logger.info(f"[verify_chain] 企业扫描器拦截（零成本短路）: "
+                        f"{culprit['name']} status={culprit['status']} {detail}")
+            return {
+                "passed": False,
+                "confidence": 1.0,
+                "reason": f"[scanners] {culprit['name']}: exit={culprit['exit_code']} {detail}".strip(),
+                "suggestions": (f"企业扫描器 {culprit['name']}（blocking）未通过，"
+                                f"请修复扫描发现的问题后重试。扫描输出尾部: {detail}"),
+                "cost_usd": 0.0,
+                "latency_ms": (time.time() - start) * 1000,
+                "scanner_results": scan["results"],
+            }
+
         result = _default_semantic_eval(subtask, worktree, verification,
                                         previous_attempts, config, logger)
         # 保留机械检查痕迹（审计用），不改变语义评估结论
         result.setdefault("mechanical_checks", [
             {"rule_name": c["rule_name"], "passed": c["passed"]}
             for c in verdict["checks"]])
+        # 扫描器结果同样随附（空列表 = 功能关），供 meta/审计消费
+        result.setdefault("scanner_results", scan["results"])
         return result
 
 
-__all__ = ["MechanicalGate", "ChainEvalStrategy"]
+__all__ = ["MechanicalGate", "ChainEvalStrategy", "run_external_scanners", "scanner_verdict"]

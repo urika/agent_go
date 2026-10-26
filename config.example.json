@@ -63,7 +63,9 @@
       "base_url": "",
       "max_tokens": 2048,
       "timeout_ms": 90000
-    }
+    },
+    "scanners": [],
+    "_scanners_note": "T-C3/ENT-4 企业扫描器质量通道：[{name, command, blocking}]，列表空 = 功能关。command 逐条过 _is_safe_verification_command 白名单（bandit/pip-audit 裸二进制不在白名单，须用 python3 -m 模块形式）。启用示例（enabled=false 语义 = 列表保持空）：[{\"name\": \"bandit\", \"command\": \"python3 -m bandit -r agent_go\", \"blocking\": false}, {\"name\": \"pip-audit\", \"command\": \"python3 -m pip_audit\", \"blocking\": false}]。blocking 扫描未通过 → 零 LLM 成本短路判失败（verify_chain）"
   },
   "goal": {
     "enabled": false,
@@ -106,9 +108,11 @@
     "merge_strategy": "no-ff"
   },
   "issues": {
-    "_comment": "Problem ↔ GitHub Issue 联动（A6 默认关；run --track-issues 或 agent_go issues sync --yes 才外发）",
+    "_comment": "Problem ↔ Issue 联动（A6 默认关；run --track-issues 或 agent_go issues sync --yes 才外发）。platform: github（默认）|gitlab；gitlab_project 仅 platform=gitlab 时需要（如 \"group/repo\"，缺失则整批跳过并告警）",
     "enabled": false,
-    "include_evidence": false
+    "include_evidence": false,
+    "platform": "github",
+    "gitlab_project": ""
   },
   "spec_test": {
     "_comment": "spec-to-test（ADR-012）：需求→AI 起草验收测试→Plan 门内人审→冻结→verify 重放。冻结测试为可执行验收 oracle，优先于 LLM 语义评估",

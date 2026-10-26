@@ -16,9 +16,11 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 from . import kanban
+from .rbac import can, resolve_identity
 from .web_data import (
     _extract_subtask_log,
     _list_task_dirs,
+    _root,
     _task_dir,
     _task_status_of,
     api_assessment,
@@ -108,7 +110,12 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
         """鉴权守卫。required=read：admin/viewer 均可；required=admin：仅 admin（写操作）。
 
         401 = 未认证（无有效 token）；403 = 认证但角色权限不足（viewer 访问写操作）。
+
+        ADR-016 ENT-1：identity_mode=trusted_header 时改走 RBAC（rbac.ROLE_PERMISSIONS）
+        放行/拒绝；token 模式（默认）行为与历史完全一致（回归红线，不改此分支）。
         """
+        if self._identity_mode() == "trusted_header":
+            return self._auth_guard_trusted_header(required)
         role = self._auth_role(query)
         if role == "open":
             return True
@@ -119,6 +126,91 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
             self._reply_json(403, {"error": "forbidden: viewer 角色无写操作权限"})
             return False
         return True
+
+    # ── ADR-016 ENT-1：trusted_header 模式 RBAC 守卫 ─────────
+
+    # identity_mode 读取缓存（按 config 文件 mtime 失效；server.identity_mode 属性优先）
+    _identity_mode_cache: dict = {"sig": None, "mode": "token"}
+
+    def _identity_mode(self) -> str:
+        """身份模式解析：server.identity_mode 属性（测试/部署注入）> config web.identity_mode。
+
+        缺省/非法值一律 "token"（默认关闭红线）；读取失败回退 "token"。
+        """
+        override = getattr(self.server, "identity_mode", "")
+        if override:
+            return str(override)
+        root = _root()
+        sig: Any = None
+        try:
+            sig = ("mtime", root.CONFIG_PATH.stat().st_mtime_ns)
+        except (OSError, AttributeError):
+            sig = ("none",)
+        cache = WebHandler._identity_mode_cache
+        if cache.get("sig") == sig:
+            return str(cache.get("mode") or "token")
+        mode = "token"
+        try:
+            web = (root.load_config().get("web") or {})
+            if isinstance(web, dict):
+                raw = str(web.get("identity_mode") or "token")
+                if raw in ("token", "trusted_header"):
+                    mode = raw
+        except Exception as exc:  # pragma: no cover - 配置读取失败不阻断服务
+            logger.warning("[identity] 读取 web.identity_mode 失败（回退 token）: %s", exc)
+        cache.update(sig=sig, mode=mode)
+        return mode
+
+    def _auth_guard_trusted_header(self, required: str) -> bool:
+        """trusted_header 模式守卫：受信身份头解析 + ROLE_PERMISSIONS 判权。
+
+        401 = 身份头缺失/非法（X-Trusted-User / X-Trusted-Role）；
+        403 = 身份合法但角色无该动作权限。
+        """
+        identity = resolve_identity(self.headers, {"web": {"identity_mode": "trusted_header"}})
+        if identity is None:
+            self._reply_json(
+                401, {"error": "unauthorized: 受信身份头缺失或非法"
+                              "（需代理注入 X-Trusted-User / X-Trusted-Role）"})
+            return False
+        action = self._rbac_action(required)
+        if not can(identity, action):
+            self._reply_json(403, {"error": f"forbidden: 角色 {identity.role} 无 {action} 权限"})
+            return False
+        return True
+
+    def _rbac_action(self, required: str) -> str:
+        """HTTP 方法 + 路径 → RBAC 动作（映射按 rbac.ROLE_PERMISSIONS 词汇）。
+
+        required != admin 为只读 GET → "read"（四角色均可）；写操作按端点细分，
+        未列举的写端点（config/profile/kanban/notes/insight/blind-spot/pr）兜底 "write"（仅 admin）。
+        """
+        if required != "admin":
+            return "read"
+        path = unquote(urlparse(self.path).path)
+        parts = [p for p in path.split("/") if p]
+        method = (getattr(self, "command", "") or "").upper()
+        if method == "DELETE" and len(parts) == 3 and parts[1] == "tasks":
+            return "clean"          # DELETE /api/tasks/<id> 单任务清理
+        if len(parts) == 3 and parts[1] == "tasks" and parts[2] == "clean-old":
+            return "clean"
+        if len(parts) == 3 and parts[1] == "tasks" and parts[2] == "run":
+            return "run"
+        if len(parts) == 4 and parts[1] == "tasks":
+            if parts[3] == "resume":
+                return "resume"
+            if parts[3] == "cancel":
+                return "cancel"
+            if parts[3] == "review":
+                return "review.view"   # 触发/查看失败审查（决策端点在下行）
+            if parts[3] == "confirm":
+                return "confirm"       # 例外点：plan 计划确认
+            if parts[3] == "merge":
+                return "merge"         # 例外点：merge 终审
+        if (len(parts) == 5 and parts[1] == "tasks" and parts[3] == "review"
+                and parts[4] == "decision"):
+            return "review.decide"     # 例外点：失败审查决策
+        return "write"
 
     # ── 工具 ─────────────────────────────────────────────────
 

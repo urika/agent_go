@@ -487,11 +487,32 @@ def _build_parser():
                            help="显式候选代码目录（默认从 meta results 的 worktree 解析）")
     vd_parser.add_argument("--timeout", type=float, default=60.0, help="单命令超时秒数（默认 60）")
     vd_parser.add_argument("--json", action="store_true", dest="json_mode", help="Output as JSON")
+
+    # audit-export 子命令（ENT-1 审计导出：四类记录按时间窗导出，只读）
+    ae_parser = subparsers.add_parser("audit-export", help="ENT-1 审计导出：metering/决策/审批/注册表四类记录按时间窗导出（只读）")
+    ae_parser.add_argument("out_dir", help="导出目录（不存在则创建）")
+    ae_parser.add_argument("--since", default=None, help="起始时间 ISO8601（默认不限）")
+    ae_parser.add_argument("--until", default=None, help="截止时间 ISO8601（默认不限）")
+    ae_parser.add_argument("--fmt", choices=["json", "csv"], default="json", help="输出格式（默认 json）")
+
+    # registry 子命令（ENT-2 责任注册表查询：谁发起/谁批准/出事找谁）
+    reg_parser = subparsers.add_parser("registry", help="ENT-2 责任注册表查询（agent_spawn 登记+责任链校验）")
+    reg_parser.add_argument("task_id", help="任务 ID 或任务目录路径")
+    reg_parser.add_argument("--json", action="store_true", dest="json_mode", help="Output as JSON")
+
+    # connectors 子命令（ENT-4/C5 连接器目录：MCP/工单/扫描器清单面）
+    con_parser = subparsers.add_parser("connectors", help="连接器目录：MCP server/工单平台/验证扫描器清单与能力标签")
+    con_parser.add_argument("--json", action="store_true", dest="json_mode", help="Output as JSON")
+
     issues_parser.add_argument("--yes", "-y", dest="issues_yes", action="store_true",
                                help="确认执行外发动作（创建/评论/关闭 GitHub issue）")
     issues_parser.add_argument("--task", default="", help="只处理该任务触达的 Problem（默认全量扫描）")
     issues_parser.add_argument("--limit", type=int, default=20, help="单次最多处理多少条（默认 20）")
     issues_parser.add_argument("--repo", default="", help="GitHub 仓库（owner/name；默认 gh 依当前目录推断）")
+    issues_parser.add_argument("--platform", default="", choices=["", "github", "gitlab"],
+                               help="工单平台（默认读 config issues.platform，未配置=github）")
+    issues_parser.add_argument("--gitlab-project", dest="gitlab_project", default="",
+                               help="GitLab 项目（group/repo；或 config issues.gitlab_project）")
     issues_parser.add_argument("--include-evidence", action="store_true",
                                help="issue 正文包含本地 evidence（默认不含，避免外发原始失败输出）")
     issues_parser.add_argument("--json", action="store_true", dest="json_mode", help="输出 JSON")
@@ -4249,18 +4270,23 @@ def cmd_issues(args=None) -> None:
     """
     from .console import _LazyConsole
     from .config import AGENT_GO_DIR, load_config
-    from .issue_link import sync_problems
+    from .issue_link import _issue_sync_entrypoint
     _con = _LazyConsole()
     config = load_config()
+    _plat = getattr(args, "platform", "") or ""
+    if _plat:
+        config.setdefault("issues", {})["platform"] = _plat
+    if getattr(args, "gitlab_project", ""):
+        config.setdefault("issues", {})["gitlab_project"] = args.gitlab_project
     if getattr(args, "include_evidence", False):
         config.setdefault("issues", {})["include_evidence"] = True
     dry_run = bool(getattr(args, "dry_run", False)) or not bool(getattr(args, "issues_yes", False))
     if not dry_run:
         # 显式 `issues sync --yes` 本身即人闸门（ADR-015）：不要求先改配置
         config.setdefault("issues", {})["enabled"] = True
-    result = sync_problems(
+    result = _issue_sync_entrypoint(
+        config,
         AGENT_GO_DIR / "problems.jsonl",
-        config=config,
         task_id=str(getattr(args, "task", "") or ""),
         dry_run=dry_run,
         repo=str(getattr(args, "repo", "") or ""),
@@ -4346,6 +4372,85 @@ def cmd_verify_dual(args=None) -> None:
     if notes:
         _con.print(f"  notes: {notes if isinstance(notes, str) else len(notes)} 项")
     _con.print("  分歧（disagree_*）= 假成功/假失败嫌疑，U6 放行门 false-success 证据源")
+
+
+def cmd_audit_export(args=None) -> None:
+    """ENT-1 审计导出：四类记录按时间窗导出（只读，企业审计取证面）。"""
+    from pathlib import Path as _P
+    from .console import _LazyConsole
+    from .audit_export import export_audit
+    _con = _LazyConsole()
+    out = _P(getattr(args, "out_dir", "") or "audit_export")
+    try:
+        manifest = export_audit(out, since=getattr(args, "since", None),
+                                until=getattr(args, "until", None),
+                                fmt=str(getattr(args, "fmt", "json") or "json"))
+    except Exception as e:
+        _con.error(f"审计导出失败: {e}")
+        sys.exit(EX_SYSTEM)
+    _con.title(f"📤 审计导出: {out}")
+    for name, info in (manifest.get("files") or {}).items():
+        _con.print(f"  {name}: {info}" if isinstance(info, str) else f"  {name}: {info}")
+    _con.print("  源文件只读未动；时间窗过滤按记录 ts 容错解析。")
+
+
+def cmd_registry(args=None) -> None:
+    """ENT-2 责任注册表查询：任务全部 agent_spawn 登记条目+责任链终点校验。"""
+    from pathlib import Path as _P
+    from .console import _LazyConsole
+    from .responsibility_registry import load_registry, validate_chain
+    _con = _LazyConsole()
+    tid = getattr(args, "task_id", "") or ""
+    tdir = _P(tid) if tid.startswith("/") else (_P.home() / ".agent_go" / (tid if tid.startswith("task-") else f"task-{tid}"))
+    if not tdir.exists():
+        _con.error(f"任务目录不存在: {tdir}")
+        sys.exit(EX_USAGE)
+    entries = load_registry(tdir)
+    violations = validate_chain(entries)
+    if getattr(args, "json_mode", False):
+        print(json.dumps({"entries": entries, "violations": violations}, indent=2, ensure_ascii=False, default=str))
+        return
+    _con.title(f"🧾 责任注册表: {tdir.name}（{len(entries)} 条登记）")
+    for e in entries:
+        reg = e.get("registry") or e.get("data", {}).get("registry") or {}
+        if reg:
+            _con.print(f"  [{e.get('subtask_id', e.get('data', {}).get('subtask_id', '?'))}] "
+                       f"发起 {reg.get('initiator')} | 域 {reg.get('domain')} | "
+                       f"升级 {reg.get('escalation_path')}")
+    if violations:
+        _con.warning(f"责任链违规 {len(violations)} 条：")
+        for v in violations:
+            _con.print(f"  - {v}")
+    else:
+        _con.print("  ✓ 责任链终点校验通过（全部指向人类例外点）")
+
+
+def cmd_connectors(args=None) -> None:
+    """ENT-4/C5 连接器目录：MCP server / 工单平台 / 验证扫描器清单与能力标签。"""
+    from .console import _LazyConsole
+    from .config import load_config
+    _con = _LazyConsole()
+    config = load_config()
+    mcp = {k: v for k, v in (config.get("mcp_servers") or {}).items() if isinstance(v, dict)}
+    iss = config.get("issues") or {}
+    scanners = ((config.get("verification") or {}).get("scanners")) or []
+    if getattr(args, "json_mode", False):
+        print(json.dumps({"mcp_servers": mcp, "issues": {"platform": iss.get("platform", "github"), "enabled": iss.get("enabled", False)},
+                          "scanners": scanners}, indent=2, ensure_ascii=False, default=str))
+        return
+    _con.title("🔌 连接器目录")
+    _con.print("MCP servers:")
+    if mcp:
+        for name, v in sorted(mcp.items()):
+            tools = ",".join(v.get("tool_filter") or []) or "全部"
+            _con.print(f"  {name}: enabled={v.get('enabled', True)} scope={v.get('scope', '-')} tools=[{tools}]")
+    else:
+        _con.print("  （未配置）")
+    _con.print(f"工单平台: {iss.get('platform', 'github')}（enabled={iss.get('enabled', False)}"
+               + (f"，project={iss.get('gitlab_project')}" if iss.get('platform') == 'gitlab' or iss.get('gitlab_project') else "") + "）")
+    _con.print(f"验证扫描器: {len(scanners)} 条" + ("" if scanners else "（未配置=关闭）"))
+    for s in scanners:
+        _con.print(f"  {s.get('name')}: blocking={s.get('blocking', False)} cmd={s.get('command', '')[:60]}")
 
 
 def cmd_problems(args=None) -> None:
@@ -5193,6 +5298,12 @@ def main() -> None:
             cmd_triggers(args)
         elif args.command == "verify-dual":
             cmd_verify_dual(args)
+        elif args.command == "audit-export":
+            cmd_audit_export(args)
+        elif args.command == "registry":
+            cmd_registry(args)
+        elif args.command == "connectors":
+            cmd_connectors(args)
         elif args.command == "deviation":
             cmd_deviation(args)
         elif args.command == "decision":

@@ -18,6 +18,7 @@
 | plan | steps, source(api/local/rule), iteration | cli.cmd_run |
 | decompose | subtasks, waves | cli.cmd_run |
 | subtask_start | sub_id, title, difficulty, backend, model | executor.run_subtask |
+| agent_spawn | sub_id, registry{initiator/domain/permission_ref/escalation_path}, backend, model, contract | executor.run_subtask spawn 前同步登记（ENT-2/ADR-017，responsibility_registry.py） |
 | model_attempt | sub_id, attempt, backend, model, returncode, kill_reason, elapsed_sec | executor / run_repair 后 |
 | verify | sub_id, ok, failed_commands, rejected_commands, semantic_fail | executor._verify_changes 后 |
 | commit | sub_id, tag, has_changes | executor tag 写入后 |
