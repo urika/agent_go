@@ -768,7 +768,7 @@ bench 读数）、[L2 需求草稿 v0.1](design/l2-bounded-unattended-requiremen
 | U2 | 长跑硬化 | `proposed` | durable state + checkpoint/resume；`recover` 语义扩展到长任务窗口 |
 | U3 | 无进展加固 | `proposed` | watchdog v2（轮级 no-progress/重复动作）+ `dup≥3` 合成负反馈 + 工具历史 pin |
 | U4 | 双验证 | `proposed` | 复用 §7.15 Spec-to-Test 的**冻结验收测试**（ADR-012，默认关）作为独立 oracle + 通用 probe 复跑 + 独立复核；`judge != candidate` |
-| U5 | Jev 决策门接入 | `proposed`（需 ADR） | 权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更 |
+| U5 | Jev 决策门接入 | `proposed`（**ADR-018 已立·设计冻结**，Accepted 硬前置=M0.5 重跑达标） | 权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更；默认关影子先行+本地级联零外发 |
 | U6 | L2 白名单试点 | `proposed` | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2%；交付物含**场景包产品化**（ENT-7：三类场景一键封装，对标 WorkBuddy 技能包模式，2026-10-26 补入——试点数据直接成为包内容） |
 
 **变更门禁回答**（§2.2）：①提高 AD？U1–U4 直接作用于交付率与假成功，U6 是产品目标本身。②降低 Cost/AD？
@@ -786,8 +786,8 @@ U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工
 
 | # | 事项 | 状态 | 说明 |
 |---|---|---|---|
-| ENT-1 | 身份与多用户底座 | `proposed`（需 ADR） | OIDC/SAML SSO + RBAC（admin/viewer 外增 operator/approver）+ 审计导出（任务/决策/审批/成本四类）；身份进入 metering/decision_log/web_audit 全链路——HI 指标可归属的前提；企业采购 P0 硬门槛。现有 token 双角色机制为地基 |
-| ENT-2 | 责任注册表 | `proposed`（需 ADR，数据契约变更） | agent/子代理创建时同步登记：发起人/任务域/权限边界（引用 ADR-011 两轴）/升级路径（指向人类例外点）→ events 流可检索；讨论稿设计清单中唯一完全空白的构件，实施成本低（数据管道现成）；责任链终点必须是人类 |
+| ENT-1 | 身份与多用户底座 | `proposed`（**ADR-016 已 Accepted 2026-10-27**；P0 切片已落：rbac.py 四角色+trusted_header+审计导出） | OIDC/SAML SSO + RBAC（admin/viewer 外增 operator/approver）+ 审计导出（任务/决策/审批/成本四类）；身份进入 metering/decision_log/web_audit 全链路——HI 指标可归属的前提；企业采购 P0 硬门槛。现有 token 双角色机制为地基 |
+| ENT-2 | 责任注册表 | `proposed`（**ADR-017 已 Accepted 2026-10-27**；P0 切片已落：agent_spawn 登记→events+registry 查询；fail-closed 分阶段） | agent/子代理创建时同步登记：发起人/任务域/权限边界（引用 ADR-011 两轴）/升级路径（指向人类例外点）→ events 流可检索；讨论稿设计清单中唯一完全空白的构件，实施成本低（数据管道现成）；责任链终点必须是人类 |
 | ENT-3 | 角色章程与扩展角色卡 | `proposed` | agents/<type>.json 升格为章程（版本管理+变更审批）；新增四张第二层角色卡（BA/PMO/DevOps/知识管家，纯配置层复用 role_skill_map）；问责面角色明确不映射为 agent（由 ENT-1/2 机制承载） |
 | ENT-4 | 企业集成 adapter | `proposed` | 工单：Jira/GitLab 至少其一接 issue_link（复用 ADR-015 平台无关事件模型，默认关）；质量：verify_chain 挂企业扫描器（静态/SBOM/安全）；规范注入走 MCP client 不另建通道；**事件触发器**（issue/CI/定时→看板队列，无人值守前提，2026-10-26 补入）；**IM 审批通道**（例外点审批经飞书/钉钉卡片，AAMP 绑定状态机参考，不做 IM 任务入口）；**连接器目录**（MCP server/adapter 清单面）；全部可独立禁用，IM 断链退回 Web 台 |
 | ENT-5 | 知识治理收口 | `proposed`（重约挂 T07 触发线） | problems/decision_log 增 owner+有效期字段（补全半衰期保鲜契约）；人读视图（一源两视图，**底座＝wiki MCP 方案**：wiki-template 起 agent_go 独立 vault，Obsidian 人读+MCP agent 读，problems 收割走 propose 通道——审计 §9）；KnowledgeStore 重约按 T07 口径（30 条/带解法 13 条积累中，两轮 ROLLBACK 为当前基线）；元知识保鲜归知识管家 |

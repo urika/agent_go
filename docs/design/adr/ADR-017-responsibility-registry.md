@@ -1,6 +1,7 @@
 # ADR-017 责任注册表（ENT-2：agent spawn 同步登记）
 
-> 状态：**Proposed**（2026-10-26）
+> 状态：**Accepted**（2026-10-27；2026-10-26 Proposed，owner 会话内授权评审签署；随签修订三处见下）
+> **实现状态与签署修订（2026-10-27）**：P0 切片已落地（`33416db`）——`responsibility_registry.py`（四元组构造/events 落盘读回/validate_chain 责任链终点校验）+ executor `run_subtask` spawn 点同步登记（`agent_spawn` 事件）+ `agent_go registry <task>` 查询。与原决策的三处分阶段偏离，随本 ADR 接受：①**决策 2 的 fail-closed 分阶段启用**——P0 为 fail-open+结果显式标 `registry_missing`（观察面先行，避免登记写异常阻断全部任务）；fail-closed（登记缺失不启动 spawn）在 ENT-1 部署形态（部门级）启用前切换，切换本身记 decision_log。②**字段取值 P0 简化**——`domain` 取 task_id（非 repo 路径）、`permission_ref` 取 backend+难度轴摘要（非 spec/路由规则引用全形式）；字段语义均为字符串身份，细化不返工。③**决策 5 覆盖面分批**——P0 只覆盖 worker spawn 点；planner/verify 重试/mcp 消费路径的登记随后续批次补齐。
 > 依据：`docs/architecture.md` §三元同址检验——Worker 行"commit 可追，spawn 无登记 → 缺 ENT-2"；
 > §演进落位"ENT-2（责任注册表 → events 流）"；红线 ①"问责面永不做成 agent"
 > 相关：[ADR-016 身份与多用户](ADR-016-identity-multiuser.md)（身份供给方）、[ADR-010 轨迹分层](ADR-010-trajectory-layering.md)（events 流）、[ADR-004 recover 不收养孤儿改动](ADR-004-recover-no-orphan-commit.md)（同步写入时机的崩溃论证）

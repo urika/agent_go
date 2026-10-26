@@ -1,6 +1,7 @@
 # ADR-016 身份与多用户（ENT-1：不引依赖的企业 SSO 路径）
 
-> 状态：**Proposed**（2026-10-26）
+> 状态：**Accepted**（2026-10-27；2026-10-26 Proposed，owner 会话内授权评审签署）
+> **实现状态**：P0 切片已落地（2026-10-27，`33416db`）——`rbac.py`（四角色权限矩阵+trusted_header 身份解析，`web.identity_mode` 默认 token 回归不变）、`audit_export.py`+`agent_go audit-export`（四类记录时间窗导出）；决策 3 的 `web_audit.actor`/`confirmer` 细化为后续切片。
 > 依据：`docs/architecture.md` §三平面「问责平面两缺」——身份层缺失（无 SSO/RBAC → HI 不可归属）；
 > 解耦原则落位注明"唯一的新增横切面是身份层（ENT-1，须 ADR）"
 > 相关：[ADR-017 责任注册表](ADR-017-responsibility-registry.md)（身份的登记消费方）、

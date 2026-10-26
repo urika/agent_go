@@ -1,6 +1,7 @@
 # ADR-018 Jev 决策门接入运行时（U5：权限批复/工具选择/needs_human）
 
 > 状态：**Proposed**（2026-10-27 起草；决策人 owner 签署后转 Accepted——L2 需求 §10 O-5 归属：架构）
+> **评审记录（2026-10-27，owner 会话内授权评审）**：设计评审**通过、接入面/fail-open/数据面就此冻结**（实现可按本 ADR 落地）；但按本 ADR 门禁 1 的自我绑定，**Accepted 状态在本 ADR 上有硬前置**＝M0.5 预试批重跑达标（H6/靶方差/对齐/粗规则四件事门+池含正类）——届时随 owner 签署转 Accepted，此前不因评审通过而变更状态、不开启影子实测、不据影子数据宣称结论。
 > 依据：`docs/roadmap.md` §7.16 阶段十五 U5「Jev 决策门接入」（`proposed`（需 ADR）：权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更）
 > 相关：[ADR-013 jev 离线复核外发边界](ADR-013-jev-offline-triage-egress.md)（决策 1/8）、[ADR-014 规则集执行面](ADR-014-rule-set-execution-plane.md)（影子两态参照）、[L2 有界无人值守需求草稿](../l2-bounded-unattended-requirements-20261015.md)（§0/§4/§8 U5/§10 O-5）
 
