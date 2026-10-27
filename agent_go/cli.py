@@ -574,6 +574,23 @@ def _build_parser():
     kanban_import_parser.add_argument("--type", default="implementation", choices=["discussion", "implementation", "periodic"],
                                       help="卡片类型（默认 implementation）")
 
+    # rules 子命令（规则集管线 P0：桥接 rule_set.py 自带 CLI 为一等子命令组）
+    rules_parser = subparsers.add_parser("rules", help="Manage rule set pipeline (list/show/validate/replay/promote)")
+    rules_sub = rules_parser.add_subparsers(dest="rules_command", metavar="COMMAND")
+    rules_list = rules_sub.add_parser("list", help="List all rules (ID, condition, status, coverage)")
+    rules_list.add_argument("--json", action="store_true", dest="json_mode", help="Output as JSON array")
+    rules_show = rules_sub.add_parser("show", help="Show single rule detail")
+    rules_show.add_argument("rule_id", help="Rule ID to display")
+    rules_validate = rules_sub.add_parser("validate", help="Validate rules.jsonl integrity")
+    rules_validate.add_argument("--file", default="", help="Path to rules file (default: ~/.agent_go/rules/rules.jsonl)")
+    rules_replay = rules_sub.add_parser("replay", help="Replay rules against historical states")
+    rules_replay.add_argument("--states-file", required=True, help="Path to states JSONL file")
+    rules_replay.add_argument("--labels-file", default="", help="Path to labels JSONL (optional)")
+    rules_promote = rules_sub.add_parser("promote", help="Promote a shadow rule to active")
+    rules_promote.add_argument("rule_id", help="Rule ID to promote")
+    rules_promote.add_argument("--report", default="", help="Path to promote report (for holdout_sha validation)")
+    rules_promote.add_argument("--yes", "-y", action="store_true", help="Skip confirmation")
+
     # mcp 子命令
     mcp_parser = subparsers.add_parser("mcp", help="Start MCP server (JSON-RPC 2.0 over stdio, or HTTP/SSE)")
     mcp_parser.add_argument("--http", action="store_true",
@@ -4675,6 +4692,108 @@ def cmd_attribution(args=None) -> None:
             print(report)
 
 
+def cmd_rules(args=None) -> None:
+    """rules 子命令组：桥接 rule_set.py 自带 CLI 为一等子命令。
+
+    底层实现复用 agent_go/rule_set.py 的纯函数（load_rules/promote_rule 等），
+    本函数只做参数适配与 Console 输出——不重写逻辑。
+    """
+    from .rule_set import default_rules_path, load_rules, promote_rule, validate_rule
+    from .console import _LazyConsole
+    _con = _LazyConsole()
+    cmd = getattr(args, "rules_command", "") or ""
+
+    if cmd == "list":
+        path = default_rules_path()
+        rules = load_rules(path)
+        if getattr(args, "json_mode", False):
+            import json as _json
+            _con.force(_json.dumps(rules, ensure_ascii=False, indent=2))
+        elif not rules:
+            _con.info("暂无规则（~/.agent_go/rules/rules.jsonl 不存在或为空）")
+        else:
+            _con.sep("─", 60)
+            _con.title(f"📋 规则清单（{len(rules)} 条）")
+            for r in rules:
+                rid = r.get("rule_id", "?")
+                status = r.get("status", "?")
+                cond = r.get("condition", "?")[:40]
+                _con.print(f"  {rid:<20} [{status:<8}] {cond}")
+            _con.sep("─", 60)
+    elif cmd == "show":
+        rid = args.rule_id
+        rules = load_rules()
+        rule = next((r for r in rules if r.get("rule_id") == rid), None)
+        if rule is None:
+            _con.error(f"规则不存在: {rid}")
+            sys.exit(1)
+        import json as _json
+        _con.force(_json.dumps(rule, ensure_ascii=False, indent=2))
+    elif cmd == "validate":
+        path = Path(args.file).expanduser() if args.file else default_rules_path()
+        if not path.is_file():
+            _con.error(f"规则文件不存在: {path}")
+            sys.exit(1)
+        rules = load_rules(path)
+        problems = []
+        for r in rules:
+            problems.extend(validate_rule(r))
+        if problems:
+            for p in problems:
+                _con.error(f"  ✗ {p}")
+            sys.exit(1)
+        _con.info(f"✓ {len(rules)} 条规则全部合法")
+    elif cmd == "replay":
+        states_path = Path(args.states_file).expanduser()
+        if not states_path.is_file():
+            _con.error(f"状态文件不存在: {states_path}")
+            sys.exit(1)
+        import json as _json
+        states = [_json.loads(line) for line in states_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rules = load_rules()
+        fired = {r.get("rule_id", "?"): 0 for r in rules}
+        for state in states:
+            for r in rules:
+                from .rule_set import rule_fires
+                hit, _ = rule_fires(r, state)
+                if hit:
+                    fired[r.get("rule_id", "?")] = fired.get(r.get("rule_id", "?"), 0) + 1
+        _con.sep("─", 50)
+        _con.title(f"🔄 规则重放（{len(states)} 状态 × {len(rules)} 规则）")
+        for rid, n in sorted(fired.items(), key=lambda kv: -kv[1]):
+            _con.print(f"  {rid:<20} 触发 {n} 次")
+        _con.sep("─", 50)
+    elif cmd == "promote":
+        rid = args.rule_id
+        rules = load_rules()
+        rule = next((r for r in rules if r.get("rule_id") == rid), None)
+        if rule is None:
+            _con.error(f"规则不存在: {rid}")
+            sys.exit(1)
+        if rule.get("status") != "shadow":
+            _con.error(f"规则 {rid} 状态为 {rule.get('status')}，仅 shadow 可 promote")
+            sys.exit(1)
+        if not getattr(args, "yes", False):
+            _con.warning(f"确认将规则 {rid} 从 shadow 提升为 active？(--yes 跳过)")
+            sys.exit(0)
+        promote_rule(rules, rid, "active")
+        from .rule_set import save_rules
+        save_rules(rules)
+        _con.info(f"✓ 规则 {rid} 已提升为 active")
+    else:
+        rules_parser_help = (
+            "用法: agent_go rules <command>\n"
+            "\n"
+            "命令:\n"
+            "  list                列出全部规则\n"
+            "  show <rule_id>      显示规则详情\n"
+            "  validate            校验规则文件\n"
+            "  replay              对历史状态重放规则\n"
+            "  promote <rule_id>   提升 shadow 规则为 active\n"
+        )
+        _con.force(rules_parser_help)
+
+
 def cmd_trust(args=None) -> None:
     """#49 信任指标（阶段 D 自治决策放行门）查看入口。
 
@@ -5319,6 +5438,8 @@ def main() -> None:
             cmd_issues(args)
         elif args.command == "trust":
             cmd_trust(args)
+        elif args.command == "rules":
+            cmd_rules(args)
         elif args.command == "attribution":
             cmd_attribution(args)
         elif args.command == "mcp":

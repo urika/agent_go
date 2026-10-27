@@ -20,8 +20,7 @@ budget: 0.50
 
 ### 需要改动的文件/模块
 
-- `agent_go/cli.py`（新增 `rules` 子命令注册与分发）
-- `tests/test_rules_cli.py`（新建）
+- `agent_go/cli.py`（新增 `rules` 子命令注册与分发；新建 `tests/test_rules_cli.py` 测试文件）
 
 ### 明确不动的区域
 
