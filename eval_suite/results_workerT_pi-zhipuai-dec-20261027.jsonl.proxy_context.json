@@ -1,0 +1,86 @@
+{
+  "available": true,
+  "proxy_base_url": "http://localhost:4000",
+  "ctx_config": {
+    "diag_enabled": true,
+    "engine_enabled": true,
+    "compression_mode": "semantic",
+    "compress_enabled": false,
+    "compression_profile": "balanced",
+    "bm25_enabled": true,
+    "feedback_injection_enabled": false,
+    "auto_recall_enabled": true,
+    "pd_micro_turn_enabled": true,
+    "epoch_S": 150000,
+    "window_K": 24,
+    "prefix_breaks_by_session": {},
+    "prefix_breaks_total": 0,
+    "replayable_drops_enabled": false
+  },
+  "route_config": {
+    "route_enabled": true,
+    "cloud_model": "deepseek-flash",
+    "cloud_key_set": true,
+    "cloud_concurrent": 2,
+    "provider_quota": {
+      "deepseek": {
+        "exhausted": false,
+        "resets_at_epoch": null,
+        "resets_at_iso": null
+      },
+      "kimi": {
+        "exhausted": true,
+        "resets_at_epoch": 1793602582.201063,
+        "resets_at_iso": "2026-11-02 14:56:22"
+      },
+      "local-9b": {
+        "exhausted": false,
+        "resets_at_epoch": null,
+        "resets_at_iso": null
+      },
+      "zhipu": {
+        "exhausted": false,
+        "resets_at_epoch": null,
+        "resets_at_iso": null
+      },
+      "zhipu-cn": {
+        "exhausted": false,
+        "resets_at_epoch": null,
+        "resets_at_iso": null
+      }
+    },
+    "provider_cooldown": {
+      "deepseek": {
+        "active": false,
+        "remaining_s": 0,
+        "source": null,
+        "cooldown_seconds": 300
+      },
+      "kimi": {
+        "active": true,
+        "remaining_s": 494875,
+        "source": "quota_reset",
+        "cooldown_seconds": 300
+      },
+      "local-9b": {
+        "active": false,
+        "remaining_s": 0,
+        "source": null,
+        "cooldown_seconds": 300
+      },
+      "zhipu": {
+        "active": false,
+        "remaining_s": 0,
+        "source": null,
+        "cooldown_seconds": 300
+      },
+      "zhipu-cn": {
+        "active": false,
+        "remaining_s": 0,
+        "source": null,
+        "cooldown_seconds": 300
+      }
+    }
+  },
+  "captured_at": "2026-10-27T13:28:27.439569+00:00"
+}
