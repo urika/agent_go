@@ -1,0 +1,49 @@
+{
+  "name": "agent-go-vscode",
+  "displayName": "agent_go Bridge",
+  "description": "Status bar task queue + selection-to-workorder bridge for the agent_go delivery engine (MCP).",
+  "version": "0.1.0",
+  "publisher": "agent-go",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "activationEvents": [],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "agent-go.submitSelection", "title": "agent_go: Submit Selection as Work Order" },
+      { "command": "agent-go.showQueue", "title": "agent_go: Show Task Queue" },
+      { "command": "agent-go.refreshStatus", "title": "agent_go: Refresh Status" },
+      { "command": "agent-go.togglePolling", "title": "agent_go: Toggle Status Polling" }
+    ],
+    "configuration": {
+      "title": "agent_go",
+      "properties": {
+        "agentGo.mcpUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8090/mcp",
+          "description": "agent_go MCP HTTP endpoint"
+        },
+        "agentGo.token": {
+          "type": "string",
+          "default": "",
+          "description": "Bearer token（与 AGENT_GO_MCP_HTTP_TOKEN 一致；本机无 token 可留空）"
+        },
+        "agentGo.acceptTests": {
+          "type": "boolean",
+          "default": true,
+          "description": "run_task 默认启用 spec-to-test 验收测试管线（ADR-012）"
+        },
+        "agentGo.pollIntervalSec": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "状态栏轮询间隔秒；0=关闭（避免对共享 MCP 服务施压）"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/mcpClient.test.js"
+  }
+}
