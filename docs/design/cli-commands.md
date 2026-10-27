@@ -159,4 +159,16 @@ agent_go clean --fixture-worktrees    # 只清理 eval_suite/fixtures/ 下失效
 #            + 配置中心 local⇄cloud + 健康检查 + 🗂 看板任务管理）
 agent_go web --host 127.0.0.1 --port 8091   # 打开 http://127.0.0.1:8091
 agent_go web --token xxx                     # 可选 Bearer token 鉴权
+
+# 规则集管线（rule_set.py 桥接为一等子命令组）
+agent_go rules list [--json]                 # 列出全部规则
+agent_go rules show <rule_id>                # 显示规则详情
+agent_go rules validate [--file PATH]        # 校验规则文件
+agent_go rules replay --states-file PATH     # 对历史状态重放规则
+agent_go rules promote <rule_id> --yes       # 提升 shadow 规则为 active
+
+# ─── 注册器模式子命令（commands/ 插件目录自动发现，零 cli.py 修改）───
+# 新增子命令：在 agent_go/commands/ 创建 .py 文件并实现 register(subparsers, dispatch_map)。
+# 自动被 _discover_subcommands() 发现注册——不需要修改 cli.py（消除自引用接线缺口）。
+agent_go hello [--name NAME]                 # 演示插件（commands/hello.py）
 ```

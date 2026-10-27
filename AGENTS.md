@@ -40,8 +40,11 @@ agent_go recover <task-id>                                            # rebuild 
 agent_go inspect <task-id>                                            # preserved worktrees of failed subtasks
 agent_go review --task <task-id>                                      # aggregate result review (approve/reject)
 agent_go eval bench --suite golden                                    # model benchmark
+agent_go rules list / show / validate / replay / promote              # rule set pipeline CLI
 agent_go web --port 8091                                              # Web 操作台
 ```
+
+**Subcommand registry** (ADR-021): new subcommands go in `agent_go/commands/*.py` — implement `register(subparsers, dispatch_map)` and they're auto-discovered. **Zero cli.py modification needed** (self-dev safe path).
 
 Other command groups: `list`/`show`/`status`/`report`, `pr`/`merge`, `config` (local/cloud/status profiles), `models` (model registry), `spec` (template/validate), `skills`/`agents`, `kanban`, `problems`/`trust`/`attribution` (humility layer), `replay`/`checkpoint`/`plan-history`/`plan-diff`, `governance`/`deviation`/`decision`, `cache`, `migrate`, `ci`, `mcp`, `clean`, `router`.
 

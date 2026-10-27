@@ -50,6 +50,7 @@
 | `tool_executor.py` | Agent loop 工具注册和执行（Read/Write/Edit/Bash/Grep/Glob/View + 安全规则 + 只读模式） | tool results |
 | `backends/` | 阶段十三 worker backend 抽象包：BaseBackend/BackendContext/SubtaskResult（base，含 ADR-010 harvest_trajectory 钩子 + 阶段 3 fork-retry 契约 resume_session/supports_fork_retry/load_resume_session）、BackendRegistry/resolve_backend_name（registry）、ClaudeBackend（claude_backend）、AgentLoopBackend（agent_loop_backend）、PiBackend（pi_backend，B3）、OpenCodeBackend（opencode_backend，B6，支持 fork-retry 会话续跑）、ZCodeBackend（zcode_backend，B7）、DSHBackend（dsh_backend，B8）、CodexBackend（codex_backend，阶段十五 U1：codex exec CLI 封装，宽容输出解析，仅显式选择）、OpenHandsBackend（openhands_backend，阶段十五 U1：自托管 OpenHands HTTP 适配（stdlib urllib），端点未配置 fail-fast 占位，仅显式选择）、修复路径分发 repair_timeout/run_repair（dispatch，含 fork_retry 会话注入） | SubtaskResult |
 | `console.py` | 统一输出抽象层：quiet / verbose 模式，延迟默认绑定，表格渲染 | console output |
+| `commands/` | 子命令插件目录（注册器模式，2026-10-27）：`_discover_subcommands()` 自动发现 `commands/*.py` 中的 `register(subparsers, _PLUGINS)` 并注册——新增子命令**零 cli.py 修改**（消除自引用接线缺口）；fail-open（插件损坏不阻断主 CLI）；`hello.py` 为演示插件 | plugin subcommands |
 | `tui.py` | Curses 状态仪表盘：实时显示并发子任务进度 | TUI display |
 | `workflow_gen.py` | GitHub Actions workflow 自动生成（`ci` 命令） | workflow YAML |
 | `web_server.py` | Web 操作台组合/入口层（ISSUE-55 拆分后）：serve_web/main 入口 + 可 patch 叶子符号 + 全量 re-export（公共 API 不变） | HTTP JSON/HTML/SSE |
