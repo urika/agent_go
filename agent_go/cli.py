@@ -144,6 +144,8 @@ def _build_parser():
                             help="预算策略（S12-P1 G3）：strict=超预算 block；degrade=切便宜模型继续；ignore=关 L3（默认 strict）")
     run_parser.add_argument("--dry-run", action="store_true", dest="dry_run",
                             help="生成 Plan 并展示子任务拆解，但不执行任何操作。配合 --json 输出结构化结果")
+    run_parser.add_argument("--worker-backend", default="", dest="worker_backend",
+                            help="显式 worker backend（B3：pi/opencode/dsh/codex/openhands；空=按 config 解析）")
     run_parser.add_argument("--config", default=argparse.SUPPRESS, help="Path to config JSON file (default: ~/.agent_go/config.json)")
 
     # resume 子命令
@@ -1105,6 +1107,9 @@ def cmd_run(args=None):
                     sys.exit(EX_OK)
 
     config = load_config(config_path=getattr(args, "config", None))
+    # B3 CLI 覆盖：--worker-backend 显式指定时覆盖 config（与 eval bench 同语义）
+    if getattr(args, "worker_backend", ""):
+        config["worker_backend"] = args.worker_backend
     # A3 未提交基线：记录启动时主工作区 dirty 状态与处理方式（供 meta.json 持久化）
     config["_baseline_dirty"] = baseline_dirty
     config["_baseline_action"] = baseline_action
