@@ -629,7 +629,44 @@ def _build_parser():
     recommend_parser.add_argument("--force", action="store_true",
                                   help="apply 时：低置信（n<5）角色仍写入（默认跳过）")
 
+    # ─── 注册器模式：从 agent_go/commands/ 自动发现子命令 ───
+    # 新增子命令不需要修改 cli.py——在 commands/ 目录创建模块并实现 register() 即可。
+    # 这消除了自引用开发的"接线缺口"（核心文件 cli.py 不可修改，但新模块可通过此通道接入）。
+    _discover_subcommands(parser, subparsers)
+
     return parser
+
+
+def _discover_subcommands(parser, subparsers) -> None:
+    """从 agent_go/commands/ 目录自动发现并注册子命令（插件模式）。
+
+    约定：
+    - commands/ 下每个 .py 文件是一个可选子命令模块
+    - 模块须暴露 register(subparsers, dispatch_map) 函数
+    - dispatch_map 是模块级 dict：{"command_name": handler_fn}，由 main() 消费
+    - 导入失败静默跳过（fail-open：插件损坏不阻断主 CLI）
+
+    自引用开发意义：新模块只需在 commands/ 目录创建文件，agent_go 即可自动发现并注册
+    ——cli.py 核心保护不再构成"接线缺口"。
+    """
+    commands_dir = Path(__file__).parent / "commands"
+    if not commands_dir.is_dir():
+        return
+    import importlib
+    for py in sorted(commands_dir.glob("*.py")):
+        if py.name.startswith("_"):
+            continue
+        mod_name = py.stem
+        try:
+            mod = importlib.import_module(f".commands.{mod_name}", package="agent_go")
+            if hasattr(mod, "register"):
+                mod.register(subparsers, _PLUGINS)
+        except Exception as exc:  # noqa: BLE001 — 插件加载 fail-open
+            console.debug(f"子命令插件 {mod_name} 加载失败（跳过）: {exc}")
+
+
+# 插件子命令的分发表：commands/ 模块通过 register() 写入，main() 的 else 分支消费
+_PLUGINS: dict = {}
 
 
 def _build_spec_context(spec_obj) -> tuple[str, list[str], list[str]]:
@@ -5478,6 +5515,9 @@ def main() -> None:
             cmd_mcp(args)
         elif args.command == "web":
             cmd_web(args)
+        elif args.command in _PLUGINS:
+            # 注册器模式：commands/ 目录的插件子命令（自引用开发接线通道）
+            _PLUGINS[args.command](args)
     except KeyboardInterrupt:
         console.print("\n\n⏹️  用户中断（Ctrl+C）")
         sys.exit(130)
