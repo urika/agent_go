@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tournament": "domestic-fix2",
+  "created_at": "2026-10-27T20:07:07",
+  "updated_at": "2026-10-27T20:07:07",
+  "suite": "smoke",
+  "repeat": 1,
+  "bench_parallel": 1,
+  "with_delivery": true,
+  "source_batch_prefix": "workerT-domfix2-20261027",
+  "tasks_dir": "/Users/jinsongwang/workspace/agent_go/eval_suite",
+  "task_files": [
+    "01-add-format-helper.yaml",
+    "02-fix-missing-default.yaml",
+    "03-add-task-priority.yaml",
+    "04-add-error-handling.yaml",
+    "06-implement-done-command.yaml",
+    "13-email-validator.yaml",
+    "18-integration-tests-datapipeline.yaml"
+  ],
+  "fingerprint": "41a8e702de4f6eba1167ec6301a08e13e325867d02f0b4623d5c31e695392dcf",
+  "arms": [
+    {
+      "name": "pi-zhipuai-f",
+      "backend": "pi",
+      "model": "zhipuai-coding/glm-5.3-flash",
+      "source_batch": "workerT-domfix2-20261027-pi-zhipuai-f",
+      "output_file": "results_workerT_pi-zhipuai-f-20261027.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-27T20:07:07"
+    },
+    {
+      "name": "dsh-zhipuai-f",
+      "backend": "dsh",
+      "model": "glm-5.3-flash",
+      "source_batch": "workerT-domfix2-20261027-dsh-zhipuai-f",
+      "output_file": "results_workerT_dsh-zhipuai-f-20261027.jsonl",
+      "done": true,
+      "records": 7,
+      "exit_code": 0,
+      "completed_at": "2026-10-27T20:07:07"
+    }
+  ]
+}

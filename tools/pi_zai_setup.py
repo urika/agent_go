@@ -34,6 +34,8 @@ from typing import Any, Dict, List, Optional, Tuple
 DEFAULT_MODELS_JSON = Path("~/.pi/agent/models.json").expanduser()
 PROVIDER_ID = "zai-global"
 BASE_URL = "https://api.z.ai/api/anthropic"
+ZHIPUAI_BASE_URL = "https://open.bigmodel.cn/api/anthropic"  # 国内 Coding Plan（bigmodel.cn）
+ZHIPUAI_KEY_ENV = "ZHIPUAI_API_KEY"
 MODEL_ID = "glm-5.3-flash"
 ZAI_MAX_TOKENS = 131072          # z.ai 硬限（超出 400 code=1210）
 CONTEXT_WINDOW = 131072
@@ -129,6 +131,22 @@ def build_entry(api_key: str, source_models: Optional[List[Dict[str, Any]]] = No
     }
 
 
+def build_zhipuai_entry(api_key: str) -> Dict[str, Any]:
+    """构造 zhipuai-coding（bigmodel.cn 国内）条目。"""
+    return {
+        "api": "anthropic-messages",
+        "apiKey": api_key,
+        "authHeader": True,
+        "baseUrl": ZHIPUAI_BASE_URL,
+        "models": [{
+            "id": MODEL_ID,
+            "name": "GLM 5.3 Flash (bigmodel.cn)",
+            "contextWindow": CONTEXT_WINDOW,
+            "maxTokens": ZAI_MAX_TOKENS,
+        }],
+    }
+
+
 def repair(path: Path = DEFAULT_MODELS_JSON, env: Optional[Dict[str, str]] = None,
            now: Optional[str] = None) -> List[str]:
     """幂等重建 zai-global（不触碰其他 provider）；返回执行的动作日志。"""
@@ -148,6 +166,23 @@ def repair(path: Path = DEFAULT_MODELS_JSON, env: Optional[Dict[str, str]] = Non
         shutil.copy2(path, backup)
         actions.append(f"backup -> {backup.name}")
     provs[PROVIDER_ID] = build_entry(key)
+    # 国内通道（zhipuai-coding）：有 ZHIPUAI_API_KEY 时一并写入
+    zkey, zsrc = resolve_api_key(
+        {**(env or {}), KEY_ENV: ""})  # 屏蔽 ZAI key，查 ZHIPUAI key
+    zhipuai_env = {"ZHIPUAI_API_KEY": (env or {}).get("ZHIPUAI_API_KEY", "")} if env else {}
+    zkey2, zsrc2 = resolve_api_key(zhipuai_env) if zhipuai_env else ("", "")
+    # 直接从环境取
+    zkey2 = (env or {}).get(ZHIPUAI_KEY_ENV, "") if env else ""
+    if not zkey2:
+        import re as _re
+        if ZSHRC.is_file():
+            m = _re.search(rf"^export {ZHIPUAI_KEY_ENV}=(.+)$",
+                          ZSHRC.read_text(encoding="utf-8"), _re.M)
+            if m:
+                zkey2 = m.group(1).strip().strip('"').strip("'")
+    if zkey2:
+        provs["zhipuai-coding"] = build_zhipuai_entry(zkey2)
+        actions.append(f"wrote provider zhipuai-coding (bigmodel.cn, key from {ZHIPUAI_KEY_ENV})")
     save_models_json(path, data)
     actions.append(f"wrote provider {PROVIDER_ID} (key from {src})")
     return actions

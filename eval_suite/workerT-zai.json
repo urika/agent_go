@@ -1,5 +1,5 @@
 {
-  "_comment": "U1 worker 锦标赛标准配置（全 z.ai 直连三臂；pi 臂配置由 tools/pi_zai_setup.py 守护）。运行：python3 tools/worker_tournament.py run --config eval_suite/workerT-zai.json。可选：加 \"config_file\": \"<path>\" 指向按次覆盖配置（清空 plan_api.worker_base_url/worker_backends，禁用 worker_local 代理注入；勿用空串——校验要求存在文件）。臂名含日期后缀由使用者按需修改（同日同名臂会追加写同一结果文件，report 按 (task_id,repeat) 去重取最后）。",
+  "_comment": "U1 worker 锦标赛标准配置：z.ai 国际臂＋bigmodel.cn 国内臂（zhipuai-coding provider 由 tools/pi_zai_setup.py repair 守护）＋dsh 国内臂。z.ai 额度耗尽时用 pi-zhipuai 臂。运行：python3 tools/worker_tournament.py run --config eval_suite/workerT-zai.json。",
   "name": "zai-arms",
   "suite": "smoke",
   "repeat": 1,
@@ -7,8 +7,20 @@
   "with_delivery": true,
   "source_batch_prefix": "workerT-zai",
   "arms": [
-    {"name": "pi-zai", "backend": "pi", "model": "zai-global/glm-5.3-flash"},
-    {"name": "opencode-zai", "backend": "opencode", "model": "zai-coding-plan/glm-5.3-flash"},
-    {"name": "dsh-zai", "backend": "dsh", "model": "glm-5.3-flash"}
+    {
+      "name": "pi-zai",
+      "backend": "pi",
+      "model": "zai-global/glm-5.3-flash"
+    },
+    {
+      "name": "pi-zhipuai",
+      "backend": "pi",
+      "model": "zhipuai-coding/glm-5.3-flash"
+    },
+    {
+      "name": "dsh-zhipuai",
+      "backend": "dsh",
+      "model": "glm-5.3-flash"
+    }
   ]
 }
