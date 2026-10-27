@@ -348,11 +348,21 @@ def _file_imports_module(target_file: str, import_mods: set[str]) -> bool:
     return False
 
 
+# 自引用核心文件集：agent_go 对自身仓库执行时，这些模块的修改会直接影响
+# 正在运行的 agent_go 进程——硬阻断（不可自动修复，同 spec_do_not_touch 先例）。
+SELF_DEV_CORE_FILES = frozenset({
+    "agent_go/pipeline.py", "agent_go/executor.py", "agent_go/subtask.py",
+    "agent_go/config.py", "agent_go/spec.py", "agent_go/planning.py",
+    "agent_go/cli.py", "agent_go/delivery.py",
+})
+
+
 def validate_plan_quality(
     subtasks: list[dict],
     requirements: Optional[list[str]] = None,
     repo: Optional[Path] = None,
     do_not_touch: Optional[list[str]] = None,
+    self_dev_core: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-execution checks on the generated Plan.
 
@@ -372,6 +382,7 @@ def validate_plan_quality(
     covered_req: set[str] = set()
     covered_ac: set[str] = set()
     spec_forbidden = {str(f) for f in (do_not_touch or []) if f}
+
 
     # 0 子任务 = 假成功源（goal_ab 实验实证：planner 把交付物 JSON schema 误当
     # 执行计划返回 → 0 steps → 真空 DELIVERY_READY）。必须阻断，不得进入执行。
@@ -409,6 +420,19 @@ def validate_plan_quality(
                     "files": _spec_overlap,
                     "reason": (f"子任务 {sid} 的 files 命中了 Spec §3「明确不动的区域」"
                                f"：{', '.join(_spec_overlap)}"),
+                })
+        # 自引用核心文件保护：目标仓库为 agent_go 本身时，核心模块不可修改
+        if self_dev_core:
+            _core_overlap = sorted(files & self_dev_core)
+            if _core_overlap:
+                issues.append({
+                    "type": "self_dev_core_file_violation",
+                    "subtask_id": sid,
+                    "files": _core_overlap,
+                    "reason": (f"自引用开发保护：子任务 {sid} 试图修改 agent_go 核心模块 "
+                               f"（{', '.join(_core_overlap)}）。核心模块变更会影响正在运行的 "
+                               f"agent_go 进程，请直接实现而非经 agent_go 编排；"
+                               f"或在非核心文件中完成改动。"),
                 })
         covered_ac.update(str(value) for value in st.get("acceptance_criteria_ids", []) or [])
         covered_req.update(str(value) for value in st.get("requirement_ids", []) or [])

@@ -677,3 +677,23 @@ def test_map_acceptance_list_verification():
     unmapped = map_acceptance_to_steps(acceptance, steps)
     assert unmapped == []
     assert steps[0]["acceptance_criteria_ids"] == ["AC-001"]
+
+
+class TestGreenfieldPathExempt:
+    """新建文件路径豁免：§3 标记「新建」的路径不要求已存在。"""
+
+    def test_new_file_marker_exempts_path(self, tmp_path):
+        """§3 含 (新建) 标记的路径 → L1 不报 path violation。"""
+        from agent_go.spec import extract_new_files
+        scope = "### 需要改动\n- `agent_go/existing.py`\n- `tests/test_new_feature.py`（新建）"
+        exempt = extract_new_files(scope)
+        assert "tests/test_new_feature.py" in exempt
+        assert "agent_go/existing.py" not in exempt
+
+    def test_unmarked_missing_path_still_fails(self, tmp_path):
+        """§3 含不存在路径且无新建标记 → L1 path violation。"""
+        # 此测试验证修复没有意外放宽所有路径检查
+        from agent_go.spec import extract_new_files
+        scope = "- `nonexistent/path.py`"
+        exempt = extract_new_files(scope)
+        assert "nonexistent/path.py" not in exempt

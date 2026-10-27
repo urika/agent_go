@@ -153,6 +153,7 @@ _PLANNER_BLOCKING_TYPES = frozenset({
     "spec_do_not_touch_violation",
     "scope_conflict",
     "file_overlap_without_dependency",
+    "self_dev_core_file_violation",
 })
 
 # 功能层：模型/验证能力不足的 failure_class

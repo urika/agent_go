@@ -825,3 +825,39 @@ def test_acceptance_coverage_none_without_verification():
     full = validate_plan_quality(subtasks)
     assert full["plan_acceptance_coverage"] is None
     assert full["plan_coverage_basis"] is None
+
+
+class TestSelfDevCoreFileGate:
+    """自引用核心文件保护门：self_dev_core_file_violation。"""
+
+    CORE = {"agent_go/pipeline.py", "agent_go/executor.py"}
+    SAFE = {"agent_go/web_server.py", "docs/test.md", "tests/test_new.py"}
+
+    def _make_subtask(self, sid="sub-1", files=None):
+        return {"id": sid, "title": "test", "description": "test", "files": files or [],
+                "verification": "true", "depends_on": []}
+
+    def test_core_file_blocked(self):
+        """核心文件在 files 中 → self_dev_core_file_violation 阻断。"""
+        from agent_go.planning import validate_plan_quality
+        subs = [self._make_subtask(files=["agent_go/pipeline.py"])]
+        result = validate_plan_quality(subs, self_dev_core=self.CORE)
+        assert result["status"] == "blocked"
+        types = [i["type"] for i in result["blocking_issues"]]
+        assert "self_dev_core_file_violation" in types
+
+    def test_non_core_file_passes(self):
+        """非核心文件 → 不触发自引用 gate。"""
+        from agent_go.planning import validate_plan_quality
+        subs = [self._make_subtask(files=["docs/readme.md", "tests/test_new.py"])]
+        result = validate_plan_quality(subs, self_dev_core=self.CORE)
+        types = [i["type"] for i in result.get("blocking_issues", [])]
+        assert "self_dev_core_file_violation" not in types
+
+    def test_no_self_dev_core_no_gate(self):
+        """未传 self_dev_core（非自引用）→ 不检查。"""
+        from agent_go.planning import validate_plan_quality
+        subs = [self._make_subtask(files=["agent_go/pipeline.py"])]
+        result = validate_plan_quality(subs, self_dev_core=None)
+        types = [i["type"] for i in result.get("blocking_issues", [])]
+        assert "self_dev_core_file_violation" not in types

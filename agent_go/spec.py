@@ -269,6 +269,27 @@ _DO_NOT_TOUCH_MARK = re.compile(
     r"(?:明确|禁止|请勿|不要|不可)?\s*(?:不动的区域|不动|不改动|禁止修改|不可修改|不修改)"
 )
 
+# 新建文件标记：§3 中标记为"新建/新增/待创建/to be created"的路径不要求已存在于 git ls-files
+_NEW_FILE_MARK = re.compile(
+    r"(?:新建|新增|待创建|to.be.created|new.file)", re.IGNORECASE
+)
+
+
+def extract_new_files(scope_text: str) -> set[str]:
+    """提取标记为「新建」的路径——这些路径不要求已存在于 git ls-files。
+
+    用法：在 §3 范围中，将新建文件路径放在含"新建"标记的行内，如：
+      - `tests/test_new_feature.py`（新建）
+    本函数逐行匹配：行含 NEW_FILE_MARK 且行内有路径 → 该行所有路径豁免存在性检查。
+    """
+    text = scope_text or ""
+    exempt: set[str] = set()
+    for line in text.splitlines():
+        if _NEW_FILE_MARK.search(line):
+            for path in extract_file_paths(line):
+                exempt.add(path)
+    return exempt
+
 
 def extract_do_not_touch(scope_text: str) -> list[str]:
     """从 §3 范围文本的「明确不动的区域」小节提取禁止改动文件路径（确定性，零 LLM）。
@@ -513,18 +534,20 @@ def validate_spec_l1(spec: TaskSpec, repo: Optional[Path] = None) -> list[SpecVi
             ))
 
     # 检查 3：文件路径有效性（§3 范围 + §4 约束中引用的路径）
+    # 标记为「新建」的路径豁免存在性检查（greenfield 场景——新文件尚不存在是合法的）
     if repo is not None:
         file_set = _repo_file_set(repo)
         if file_set:
             scope_text = f"{spec.scope}\n{spec.constraint}"
+            new_files = extract_new_files(scope_text)
             for path in extract_file_paths(scope_text):
-                if path not in file_set:
+                if path not in file_set and path not in new_files:
                     suggestion = _fuzzy_match(path, file_set) or ""
                     violations.append(SpecViolation(
                         check="path",
                         section="3",
                         message=f"Spec 引用的文件路径在仓库中不存在：{path}",
-                        suggestion=f"最接近的匹配：{suggestion}" if suggestion else "请确认路径或仓库范围",
+                        suggestion=f"最接近的匹配：{suggestion}" if suggestion else "请确认路径或仓库范围（新建文件请加「新建」标记）",
                     ))
 
     # 检查 4：验证命令白名单（§5 验收标准 + §4 约束中的命令）

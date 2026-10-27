@@ -1023,6 +1023,14 @@ def cmd_run(args=None):
 
     # 从 argparse 结果提取参数
     repo = Path(args.repo).resolve()
+    # 自引用开发检测：目标仓库为 agent_go 本身时启用安全护栏（核心文件保护 + 配置覆盖）
+    _SELF_DEV_MARKERS = ("agent_go/cli.py", "agent_go/config.py", "agent_go/pipeline.py")
+    _is_self_dev = all((repo / m).exists() for m in _SELF_DEV_MARKERS)
+    if _is_self_dev:
+        from .console import _LazyConsole
+        _LazyConsole().warning(
+            "自引用开发检测：目标仓库为 agent_go 本身——启用安全护栏"
+            "（核心文件硬阻断 + 人工确认强制 + 重试降限）")
     task = args.task
     doc_paths = [p.strip() for p in args.docs.split(",")] if args.docs else []
     spec_path = Path(args.spec_path).resolve() if getattr(args, "spec_path", None) else None
@@ -1132,6 +1140,19 @@ def cmd_run(args=None):
     config["_baseline_action"] = baseline_action
     config["_baseline_dirty_files"] = baseline_dirty_files
     config["_parallel"] = parallel  # M4: 时间预估用
+    # 自引用开发安全覆盖：核心文件保护 + 人工确认 + 重试降限
+    if _is_self_dev:
+        config["_self_dev"] = True
+        config.setdefault("behavior", {})
+        config["behavior"]["auto_confirm_plan"] = False
+        config["behavior"]["auto_confirm_subtasks"] = False
+        config.setdefault("verification", {})
+        config["verification"]["max_retries"] = min(
+            config["verification"].get("max_retries", 3), 2)
+        config.setdefault("evaluator", {})
+        config["evaluator"]["enabled"] = True
+        config.setdefault("skills", {})
+        config["skills"]["auto_discover"] = False
 
     # ENT-7 场景包：--pack 加载 → 校验 → 深合并 config（CLI 覆盖在其后生效，优先级更高）
     if getattr(args, "pack", None):
@@ -1550,7 +1571,11 @@ def cmd_run(args=None):
         _plan_requirements = confirmed_plan.get("acceptance_criteria_ids") or confirmed_plan.get("requirements") or []
     # 传 repo 启用 L1.5 符号级冲突判定（ISSUE-45：与 preflight 修复循环同口径，
     # 符号级并行冲突在两道门都阻断）；P2 函数引用/import 关系检查同步生效（warning 级）。
-    plan_quality = validate_plan_quality(confirmed, _plan_requirements, repo=repo, do_not_touch=spec_do_not_touch)
+    from .planning import SELF_DEV_CORE_FILES
+    plan_quality = validate_plan_quality(
+        confirmed, _plan_requirements, repo=repo, do_not_touch=spec_do_not_touch,
+        self_dev_core=(SELF_DEV_CORE_FILES if config.get("_self_dev") else None),
+    )
 
     # Goal Policy Resolver（goal-mechanism-design.md §3.3/§4）：
     # 用户覆盖 > config.goal.policy > 系统确定性策略 > 默认 off。
@@ -1659,6 +1684,13 @@ def cmd_run(args=None):
     meta["baseline_action"] = config.get("_baseline_action", "clean")
     if config.get("_baseline_dirty"):
         meta["baseline_dirty_files"] = config.get("_baseline_dirty_files", [])
+    # 自引用开发标记：目标仓库为 agent_go 本身时记录护栏执行情况（trust/review 消费）
+    if config.get("_self_dev"):
+        meta["self_development"] = {
+            "detected": True,
+            "enforced_gates": ["self_dev_core_file_violation"],
+            "config_overrides": ["auto_confirm=False", "max_retries<=2", "evaluator=on", "skills=off"],
+        }
     (task_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # repairable_issues 是 blocking_issues + warnings 的类型过滤子集（planning.py），
