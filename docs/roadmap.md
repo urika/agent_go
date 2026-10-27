@@ -769,7 +769,7 @@ bench 读数）、[L2 需求草稿 v0.1](design/l2-bounded-unattended-requiremen
 | U3 | 无进展加固 | **P0 已实现（2026-10-27，ADR-019，`33416db`）**：watchdog_v2.py streak/dup≥3 合成负反馈/tool_history pin 已接线 executor（verify_state v3 向后兼容，默认开不阻断） | watchdog v2（轮级 no-progress/重复动作）+ `dup≥3` 合成负反馈 + 工具历史 pin |
 | U4 | 双验证 | **P0 已实现（2026-10-27，`33416db`）**：dual_verify.py + `verify-dual` CLI——冻结验收测试 sha256 校验后独立沙箱复跑（judge != candidate），verdict 含 disagree_pass（假成功嫌疑，U6 门证据源）；运行时 probe 复跑挂后续 | 复用 §7.15 Spec-to-Test 的**冻结验收测试**（ADR-012，默认关）作为独立 oracle + 通用 probe 复跑 + 独立复核；`judge != candidate` |
 | U5 | Jev 决策门接入 | `proposed`（**ADR-018 已立·设计冻结**，Accepted 硬前置=M0.5 重跑达标） | 权限批复/工具选择/`needs_human` → 人工队列；接入 runtime 属边界变更；默认关影子先行+本地级联零外发 |
-| U6 | L2 白名单试点 | `proposed`（**配套件已落**：场景包框架 ENT-7 P0＋l2_gate_report 四门读数器 2026-10-27） | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2%；交付物含**场景包产品化**（ENT-7：三类场景一键封装，对标 WorkBuddy 技能包模式，2026-10-26 补入——试点数据直接成为包内容） |
+| U6 | L2 白名单试点 | `proposed`（**配套件已落**：场景包框架 ENT-7 P0＋l2_gate_report 四门读数器 2026-10-27；**能力边界声明**：本项＝[开发主体能力评估](design/agent-go-dev-entity-capability-assessment-20261027.md)第一梯队的产品化视图） | 3 类（CI 修复/依赖升级/测试补全）三阶段；放行门：AD≥95%、零 P0、HI≤0.5 次/任务、false-success≤2%；交付物含**场景包产品化**（ENT-7：三类场景一键封装，对标 WorkBuddy 技能包模式，2026-10-26 补入——试点数据直接成为包内容） |
 
 **变更门禁回答**（§2.2）：①提高 AD？U1–U4 直接作用于交付率与假成功，U6 是产品目标本身。②降低 Cost/AD？
 U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工/失败率？U3/U4/U5 分别治无进展、验证

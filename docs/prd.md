@@ -117,6 +117,8 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 
 ### 3.2 当前不在承诺范围
 
+> 能力边界的完整分层声明（支持什么类型的软件开发：三梯队+边界三项检查+量化口径）见 [agent-go-dev-entity-capability-assessment-20261027.md](design/agent-go-dev-entity-capability-assessment-20261027.md)——本节为其"第三梯队（不支持）"的产品契约视图。
+
 - 需求管理、排期、人员分工和项目管理。
 - 自动替代产品经理或架构师的决策。
 - 完整 IDE、Desktop、Mobile 或 Web 开发环境。
