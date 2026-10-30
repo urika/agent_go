@@ -174,6 +174,9 @@ _DRAFT_SYSTEM = (
     "9. 测试文件必须可被 pytest 独立收集：文件基名不得与标准库/已安装模块同名"
     "（types.py、json.py、test.py 等一律禁止）；只 import 仓库与测试依赖中确实存在的符号——"
     "对被测 API 的调用方式以仓库现有代码为准，不得凭记忆虚构签名或模块路径。\n"
+    "10. 覆盖面：按需求中的行为逐条覆盖（每条行为 ≥1 个用例，用例名体现行为要点）；"
+    "倾向按被测模块拆分多个测试文件而非全部塞进单文件；断言针对需求声明的**外部可见行为**，"
+    "禁止对实现细节（内部调用序列/私有结构/具体字面量输出格式）过度约束。\n"
 )
 
 
@@ -211,6 +214,25 @@ def load_coverage_gaps(path: Any, *, max_items: int = 12) -> Optional[dict[str, 
         "text": "\n".join(lines)}
 
 
+def _self_check_files(files: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """交付前静态自检（D1-C v0.2 工具桥的零依赖形态）：语法可编译＋测试路径约定。
+
+    语法错误/不可编译的文件直接剔除（收集错误毒杀 pytest 的前置拦截），
+    剔除记录随 draft 返回（self_check），供调用方回喂下一轮起草。
+    """
+    import ast
+    clean: dict[str, str] = {}
+    rejected: list[str] = []
+    for fname, content in files.items():
+        try:
+            ast.parse(content)
+        except SyntaxError as e:
+            rejected.append(f"{fname}: SyntaxError {e.msg} (line {e.lineno})")
+            continue
+        clean[fname] = content
+    return clean, rejected
+
+
 def draft_acceptance(
     task: str,
     config: dict[str, Any],
@@ -220,11 +242,14 @@ def draft_acceptance(
     docs_context: str = "",
     repo_hint: str = "",
     coverage_gaps: Optional[dict[str, Any]] = None,
+    feedback: str = "",
 ) -> Optional[dict[str, Any]]:
     """调用 LLM 起草验收测试；解析/清洗失败 → None（fail-open）。
 
     ``coverage_gaps``（S-1）：规则扫描出的覆盖缺口清单，作为**注意力分配器**注入
     prompt——缺口维度要求给出显式可执行测试。仅建议性输入，不改变安全门与人审门。
+    ``feedback``（D1-C v0.2）：上一轮门失败的证据文本（红/绿门 detail），注入
+    prompt 要求本轮针对性修正；空串＝首轮无回喂。
     """
     from . import api as _api
 
@@ -246,6 +271,12 @@ def draft_acceptance(
             "下列维度是规则扫描判为「验收面未锚定/缺验证」的地方，请优先为其写出**显式可执行**的"
             "验收测试；缺口清单只是注意力提示，不替代需求本身：\n"
             + str(coverage_gaps["text"]))
+    if feedback:
+        user_parts.append(
+            "## 上轮门失败证据（回喂——本轮必须针对性修正）\n"
+            "上一轮生成的验收测试在外部门校验中失败，证据如下。请逐条分析失败原因"
+            "（断言目标错误/遗漏 import/行为理解偏差/覆盖缺失），在本轮起草中修正；"
+            "不要原样重复上一轮的文件内容：\n" + str(feedback))
     if repo_hint:
         user_parts.append(f"## 仓库上下文\n{repo_hint}")
     user_parts.append("请输出 JSON。")
@@ -274,6 +305,33 @@ def draft_acceptance(
     draft = sanitize_draft(raw, config, logger)
     if draft is None:
         return None
+    # D1-C v0.2 交付前静态自检：语法不可编译文件剔除（收集错误毒杀前置拦截），
+    # 全灭 ⇒ fail-open 返回 None；剔除记录进 draft 供回喂。
+    _files = draft.get("files")
+    # D1-C v0.2 静态自检——F3 双形兼容：sanitize 后 files 保持 list 形态
+    # （[{path,content}]，spec_test v1 契约），dict 形态亦兼容。
+    if isinstance(_files, list) and _files:
+        _d = {f.get("path") or ("file_%d" % i): (f.get("content") or "")
+              for i, f in enumerate(_files) if isinstance(f, dict)}
+        clean, rejected = _self_check_files(_d)
+        if rejected:
+            logger.warning(f"[spec_test] 静态自检剔除 {len(rejected)} 个文件: "
+                           + "; ".join(rejected[:3]))
+        draft["files"] = [{"path": k, "content": v} for k, v in clean.items()]
+        draft["self_check"] = {"rejected": rejected}
+        if not clean:
+            logger.warning("[spec_test] 静态自检后无剩余测试文件，弃用草稿")
+            return None
+    elif isinstance(_files, dict) and _files:
+        clean, rejected = _self_check_files(_files)
+        if rejected:
+            logger.warning(f"[spec_test] 静态自检剔除 {len(rejected)} 个文件: "
+                           + "; ".join(rejected[:3]))
+        draft["files"] = clean
+        draft["self_check"] = {"rejected": rejected}
+        if not clean:
+            logger.warning("[spec_test] 静态自检后无剩余测试文件，弃用草稿")
+            return None
     draft["model"] = str((config.get("plan_api") or {}).get("model") or role)
     draft["latency_ms"] = latency_ms
     # 成本口径：无 metering 通道 → None（不可得），不冒充 0
@@ -284,6 +342,9 @@ def draft_acceptance(
     draft["coverage_gaps"] = ({"count": int(coverage_gaps.get("count") or 0),
                                "sha256": str(coverage_gaps.get("sha256") or "")}
                               if coverage_gaps else None)
+    # D1-C v0.2 回喂审计面：本轮起草是否带门失败证据（A/B 与链路核对用）
+    draft["feedback_sha256"] = (hashlib.sha256(
+        feedback.encode("utf-8")).hexdigest()[:16]) if feedback else None
     logger.info(
         f"[spec_test] 验收测试草稿就绪: {len(draft['files'])} 个文件 / "
         f"{len(draft['commands'])} 条命令 / {latency_ms:.0f}ms"
