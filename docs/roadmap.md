@@ -750,6 +750,8 @@ dsh headless 0.1.2-rc.1 无 resume 原语不做）。
 
 **〔2026-10-29 外部判负回喂：D1-C v0.2 需求登记（源=swe-eval gencontract 冒烟 H-GC1 判负＋桌面复算，swe-eval `b4f858e`/REPORT-20261029.md；swe-eval 侧绿门/参照补丁门槛已就绪）〕**——桌面复算实测=重生成环（MAX_REGEN=2）下绿门仍 0/3＋生成失败 2/5，根因=`draft_acceptance` 接口无失败证据回喂参数 ⇒ 重生成为同分布盲重掷，充分性信息物理上到不了生成器。三项改造需求（P1，供排期）：①`draft_acceptance` 增 **feedback 参数**（门失败证据——哪个断言在参照修复上挂了＋参照实际输出——注入起草提示）②生成会话**自验工具桥**（交付前在 worktree 自跑红/绿，把不充分锚点拦在生成会话内部）③起草 prompt 增**覆盖面约束**（按 spec 行为逐条覆盖、多文件倾向、断言针对 spec 行为非实现细节——`474af86` 内容约束的延伸）。验收=swe-eval 桌面复算重跑（5 实例红/绿/覆盖三门）全过后进同门槛三臂冒烟（H-GC1 ≤1）；跨仓链路=swe-eval L-112（v0.2 状态在案）。
 
+**〔2026-10-31 第②项落地：生成会话自验工具桥（agentic 起草）〕**——新增 `agent_go/spec_test_agent.py`＋`draft_acceptance_agentic()`：把起草从「一次 completion」升级为 **≤max_turns 的工具会话**——Read/Grep/Glob/View 读真实仓库（消除凭先验虚构 API/导入/fixture 的幻觉源）、WriteTest 仅新增测试文件（禁覆盖既有件/禁改生产代码/语法前置拦截）、RunTests 在 worktree 内自跑 pytest 并按与 swe-eval 同口径判红（收集错误≠真红、rc=0 非红）、Submit 终局红门后才交付、Abort 放弃；沙箱拒绝 `.git`／生产代码路径／既有文件／越界路径／参照修复路径，会话结束清理不留草稿。**绿门探针 opt-in 默认关**：开启时仅返回通过/失败＋失败用例名（不回补丁内容），且要求起始 worktree 干净（`git apply`/`-R` 回滚边界）；默认零 gold 接触的理由=design §3.1 自审 caveat 未独立复核，绿门仍由评测侧离线＋feedback 回喂。测试 18 例（真实 git worktree＋真实 pytest 子进程，仅桩 LLM 边界：仓库可见性/红门口径/四类沙箱拒绝/清理/探针/OpenAI schema 转换）。swe-eval 侧接线 `scripts/generate_anchors.py --agentic`（必配 `--worktree`；`--green-probe` opt-in）＋7 例回归（含回喂环 `build_feedback` 防回归锚——该装配曾被整文件恢复冲掉）。**验收**：机制面绿；成效仍按本节末「落地验收」四项采集，桌面 5 实例红/绿/覆盖三门须实模型 metered 调用（人工放行）后方进同门槛三臂冒烟。
+
 落地验收（待采集，落地当刻不宣称）：首次验证通过率提升 / ISSUE-29·31 类误判率下降 / Cost per AD 不升 / 人审介入分钟数不增（以"并入 Plan 确认门"为前提）；草稿质量按人审采纳率与编辑距离采集。已知边界：e2e 模式（`--e2e`/hard 判定）暂不接入起草（无 Plan 确认门）；评测模式用 `provided_dir`。
 
 诚实声明：swe-eval tdd 证据为 gold test 上界，产线草稿测试效应打折；对照基线是"验证误判"而非"无测试"。
