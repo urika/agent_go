@@ -1422,6 +1422,17 @@ def cmd_run(args=None):
             logger.info(
                 "[spec_test] L5 TDD 启用（Spec acceptance_tests）: provided_dir=%s"
                 % _at_root)
+        # FR-A11（I-4 instance_event/v1）：Spec `instance_id:` 声明 swe-eval 实例绑定
+        # ⇒ 自动启用实例历史卡（executor 注入 TASK.md；archive_dir 未配置则静默
+        # 不注入）。未声明 ⇒ 行为逐字不变。
+        _spec_iid = str(getattr(spec_obj, "instance_id", "") or "").strip()
+        if _spec_iid:
+            config["_instance_id"] = _spec_iid
+            _ih_cfg = dict(config.get("instance_history") or {})
+            if not _ih_cfg.get("enabled"):
+                _ih_cfg["enabled"] = True
+                config["instance_history"] = _ih_cfg
+            logger.info(f"[instance_history] Spec instance_id 绑定: {_spec_iid}")
         # 结构化约束注入（由 generate_plan 的 spec_context 参数消费）
         spec_context, spec_req_ids, spec_ac_ids = _build_spec_context(spec_obj)
         # 后段注入（spec 闭环）：§5 验收 + §3 范围 存入 runtime config，供 _build_task_md 注入 TASK.md
@@ -1705,6 +1716,8 @@ def cmd_run(args=None):
         "plan_repairable_issue_count": plan_quality.get("plan_repairable_issue_count", 0),
         "architecture_review": architecture_review,
         "spec_snapshot": spec_snapshot,
+        # FR-A11（I-4）：swe-eval 实例绑定 ID（空 = 未绑定；executor 据此注入实例历史卡，resume 生效）
+        "instance_id": (getattr(spec_obj, "instance_id", "") or "").strip() if spec_obj else "",
         # spec 级稳定 ID 持久化（traceability 的 spec 侧输入；空列表 = 无 spec 任务）
         "requirement_ids": spec_req_ids,
         "acceptance_criteria_ids": spec_ac_ids,

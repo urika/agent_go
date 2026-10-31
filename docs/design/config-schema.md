@@ -1,7 +1,7 @@
 # 配置 Schema 参考文档
 
 > 状态：As-Built（对应 `config.py` `DEFAULT_CONFIG`）
-> 更新日期：2026-08-08
+> 更新日期：2026-10-31（新增 21a `instance_history` 段）
 > 关联：[spec.md](../spec.md) config.py 接口签名、[ADR-005](adr/ADR-005-cost-control-layers.md) 成本控制层、[timeout-kill-strategy-2026-08-06.md](timeout-kill-strategy-2026-08-06.md) L1/L2/L3
 
 本文档列出 `~/.agent_go/config.json` 的全部顶层配置块、字段、默认值、类型和语义。配置文件不存在时自动创建，与 `DEFAULT_CONFIG` 浅合并（用户配置覆盖默认值）。
@@ -514,6 +514,18 @@ C4 KnowledgeStore：修复重试时向 repair prompt 注入跨任务历史经验
 | `suppressed_ids` | list | `[]` | 按 Problem id 屏蔽错误知识（可淘汰机制） |
 | `resolution_llm` | bool | `true` | 葬礼回写时用 LLM 把「失败报错+修复内容」总结为根因+做法（根因级 `resolution_summary`）；fail-open，失败/关闭降级为 diffstat 级摘要 |
 | `snapshot` | bool | `true` | KV-cache 稳定快照（C4 前置修订）：每子任务首次构建的非空知识块跨重试冻结复用，注入块置于 TASK.md 之后构成逐轮字节一致的稳定前缀；`false` 退化为逐轮重建（对照/调试） |
+
+---
+
+## 21a. `instance_history`（实例历史卡，ADR-022 / FR-A11 / I-4，默认关）
+
+同实例跨批评测档案注入：Task Spec 顶部元数据声明 `instance_id: <swe-eval 实例 ID>` 时 cli 自动启用（占位行不启用），任务执行时读 swe-eval `results/instance-archive/{instance_short}.jsonl`（instance_event/v1；D9 hub 文件路径约定——**文件路径即接口**，按路径直读，零新依赖），由 executor 在 TASK.md「## Spec 约束」段后注入「## 实例历史卡」表格（时间/批次/臂/判定/f2p 通过/p2p 回归，最新在前，`max_events` 上限）＋判定计数汇总与历史最佳 f2p。全链 fail-open；`enabled=false`（默认）时零 IO 零注入，行为逐字不变。详见 [ADR-022](adr/ADR-022-实例历史卡-instance-archive-消费.md)。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `false` | 总开关（默认关）。Spec 声明 `instance_id:` 非空时 cli 自动置 `true` 并写 runtime `_instance_id` 与 meta.json `instance_id`（resume 生效）；未声明 ⇒ 不启用（行为同现状） |
+| `archive_dir` | str | `""` | swe-eval 仓 `results/instance-archive` 的**绝对路径**；空 = 静默不注入。instance_short 派生镜像 swe-eval 规则（含 `ansible-` → 首切后段前 8 字符；否则前 20 字符——双侧同步点，见 ADR-022） |
+| `max_events` | int | `20` | 历史卡最多渲染事件条数（最新在前，体量控制；汇总统计基于全部事件） |
 
 ---
 

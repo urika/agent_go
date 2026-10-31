@@ -129,6 +129,12 @@
     "oracle_priority": true,
     "mcp_review": "allow"
   },
+  "instance_history": {
+    "_comment": "实例历史卡（FR-A11 / 跨仓契约 I-4，instance_event/v1，ADR-022）：spec 声明 instance_id 时读 swe-eval instance-archive 同实例档案注入 TASK.md；全链 fail-open，默认关",
+    "enabled": false,
+    "archive_dir": "",
+    "max_events": 20
+  },
   "fallback": {
     "local_model_url": "http://localhost:8000/v1/chat/completions",
     "local_model_name": "qwen",

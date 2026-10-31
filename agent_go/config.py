@@ -174,6 +174,11 @@ DEFAULT_CONFIG = {
         "oracle_priority": True,        # 可执行 oracle 优先于语义评估（护栏③）
         "mcp_review": "allow",          # MCP 代审策略：allow=宿主可代人工提交人审回执；deny=仅 CLI/web 人工通道
     },
+    "instance_history": {
+        "enabled": False,             # 总开关（spec 声明 instance_id 时 cli 自动开启；默认关）
+        "archive_dir": "",            # swe-eval results/instance-archive 绝对路径（D9 hub 文件路径约定，I-4/ADR-022）
+        "max_events": 20,             # 历史卡渲染事件上限（最新在前）
+    },
     "fallback": {
         "local_model_url": "http://localhost:4000/v1/chat/completions",
         "local_model_name": "claude-sonnet-4-6",

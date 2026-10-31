@@ -857,6 +857,19 @@ def _build_task_md(subtask, repo, task_dir, worktree, logger, headless, merge_co
             task_md_parts.append(f"### 验收标准（最终交付须全部满足）\n{_spec_acceptance}")
         task_md_parts.append("")
 
+    # ── FR-A11（I-4 instance_event/v1）：同实例跨批评测档案 → 历史卡注入 ──
+    # 绑定优先级：runtime `_instance_id` > task_dir/meta.json（resume 生效）；
+    # fail-open：任何缺位/异常 → 无此段，绝不阻断任务。
+    try:
+        from . import instance_history as _instance_history
+        _ih_card = _instance_history.build_history_card(
+            _spec_cfg, logger=logger, task_dir=task_dir)
+    except Exception as _ih_exc:  # noqa: BLE001 — 历史卡绝不阻断任务
+        logger.debug(f"[instance_history] 历史卡构建失败（忽略）: {_ih_exc}")
+        _ih_card = None
+    if _ih_card:
+        task_md_parts.append(_ih_card)
+
     # 注入直接上游子任务的共享上下文（仅依赖图中的直接上游）
     upstream_ids = subtask.get("depends_on", [])
     if upstream_ids:

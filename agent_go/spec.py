@@ -109,6 +109,11 @@ class TaskSpec:
     # 启用 spec_test 并设 provided_dir：冻结 → 注入 worker 工作树（只读可见）
     # → 实现驱动（红→绿）。这是 TDD 的产品形态（测试由需求方提供，非隐藏答案键）。
     acceptance_tests: str = ""
+    # FR-A11（I-4，2026-10-31）：`instance_id: <swe-eval 实例 ID>` 元数据行——把本
+    # 任务绑定到 swe-eval 评测实例。非空 ⇒ cli 自动启用 instance_history：任务执行
+    # 时读 results/instance-archive/{instance_short}.jsonl（D9 hub 文件路径约定，
+    # 绝对路径由 config.instance_history.archive_dir 提供）注入实例历史卡。
+    instance_id: str = ""
 
     @property
     def is_complete(self) -> bool:
@@ -233,6 +238,14 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         _at_raw = re.split(r"\s+#", _at_match.group(1).strip(), maxsplit=1)[0].strip()
         if _at_raw and not _at_raw.startswith("#"):
             acceptance_tests = _at_raw
+    # FR-A11：解析顶部元数据行 `instance_id: <swe-eval 实例 ID>`（实例历史卡绑定）。
+    # 同 acceptance_tests 的剥注释纪律：占位行（空或仅注释）⇒ 保持空（不启用历史卡）。
+    _iid_match = re.search(r"^instance_id:[ \t]*([^\n]*)", text, re.MULTILINE)
+    instance_id = ""
+    if _iid_match:
+        _iid_raw = re.split(r"\s+#", _iid_match.group(1).strip(), maxsplit=1)[0].strip()
+        if _iid_raw and not _iid_raw.startswith("#"):
+            instance_id = _iid_raw
 
     spec = TaskSpec(
         title=title,
@@ -247,6 +260,7 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         task_type=task_type,
         budget=budget,
         acceptance_tests=acceptance_tests,
+        instance_id=instance_id,
     )
     return spec
 
@@ -619,6 +633,11 @@ acceptance_tests:  # 可选。**人写验收测试**目录（相对本 spec 文�
                    # worker 实现至测试全绿即完成（红→绿驱动）。目录内需含测试文件，
                    # 可选 commands.json / commands.txt 声明验收命令；缺注释命令会被忽略。
                    # 留空 = 不启用（行为同现状）。
+instance_id:  # 可选。绑定 swe-eval 评测实例 ID（跨仓契约 I-4，instance_event/v1）。
+              # 非空 ⇒ 自动启用实例历史卡：任务执行时读 swe-eval instance-archive
+              # 同实例档案（须在 config.instance_history.archive_dir 配置其
+              # results/instance-archive 绝对路径），把跨批评测判定/计数注入 TASK.md
+              # （L0 级结果，无解法内容）。留空 = 不注入（行为同现状）。
 
 ## 1. 目标（做什么）*
 
