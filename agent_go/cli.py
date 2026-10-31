@@ -1404,6 +1404,24 @@ def cmd_run(args=None):
                 _cc["enabled"] = True  # 显式给了预算 → 开启 L3 熔断
                 config["cost_control"] = _cc
                 logger.info(f"[cost_control] Spec budget=${spec_obj.budget} 已设任务级 L3 预算")
+        # L5 TDD（2026-10-31）：Spec `acceptance_tests:` 声明人写验收测试目录 ⇒
+        # 自动启用 spec_test 并设 provided_dir（相对路径按 spec 文件目录解析）。
+        # 效果链：freeze_from_provided（复制+记录，不调 LLM）→ executor 注入
+        # worker 工作树（只读契约，先行提交进 base）→ 实现驱动（红→绿）。
+        # 这是 TDD 的产品形态：测试由需求方提供而非隐藏答案键。
+        # 未声明 ⇒ 行为逐字不变（enabled 仍按 config 默认 false）。
+        _at_rel = getattr(spec_obj, "acceptance_tests", "")
+        if _at_rel:
+            _at_root = Path(_at_rel).expanduser()
+            if not _at_root.is_absolute():
+                _at_root = (Path(spec_path).resolve().parent / _at_root)
+            _st_cfg = dict(config.get("spec_test") or {})
+            _st_cfg["enabled"] = True
+            _st_cfg["provided_dir"] = str(_at_root)
+            config["spec_test"] = _st_cfg
+            logger.info(
+                "[spec_test] L5 TDD 启用（Spec acceptance_tests）: provided_dir=%s"
+                % _at_root)
         # 结构化约束注入（由 generate_plan 的 spec_context 参数消费）
         spec_context, spec_req_ids, spec_ac_ids = _build_spec_context(spec_obj)
         # 后段注入（spec 闭环）：§5 验收 + §3 范围 存入 runtime config，供 _build_task_md 注入 TASK.md

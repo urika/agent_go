@@ -104,6 +104,11 @@ class TaskSpec:
     # CR-TD：任务级成本预算（USD），从 spec 顶部 `budget: X.XX` 元数据行解析。
     # 非空时注入该任务的 cost_control.max_budget_usd（L3 上限），覆盖 config 默认。
     budget: Optional[float] = None
+    # L5 TDD（2026-10-31）：`acceptance_tests: <目录|文件>` 元数据行——**人写**
+    # 验收测试的落点（相对 spec 文件目录；绝对路径亦可）。非空 ⇒ cli 自动
+    # 启用 spec_test 并设 provided_dir：冻结 → 注入 worker 工作树（只读可见）
+    # → 实现驱动（红→绿）。这是 TDD 的产品形态（测试由需求方提供，非隐藏答案键）。
+    acceptance_tests: str = ""
 
     @property
     def is_complete(self) -> bool:
@@ -217,6 +222,17 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
     # CR-TD：解析顶部元数据行 `budget: X.XX`（任务级成本预算 USD）。仅数字；占位/注释行不匹配。
     _budget_match = re.search(r"^budget:\s*(\d+(?:\.\d+)?)", text, re.MULTILINE)
     budget = float(_budget_match.group(1)) if _budget_match else None
+    # L5 TDD（2026-10-31）：解析顶部元数据行 `acceptance_tests: <路径>`——人写验收
+    # 测试目录/文件（相对 spec 文件目录）。取整行后剥行内注释（`\s+#`）再判空：
+    # 占位行（`acceptance_tests:` 后空或仅注释）⇒ 保持空（不启用 TDD 管线）。
+    # 刻意不用 `[^#\n]` 类字符类——`\s*` 会回溯出让位符匹配空白，把 `#` 吃进值
+    # （2026-10-31 首版实测 bug：`acceptance_tests:  # 注释` 解析出 `' #'`）。
+    _at_match = re.search(r"^acceptance_tests:[ \t]*([^\n]*)", text, re.MULTILINE)
+    acceptance_tests = ""
+    if _at_match:
+        _at_raw = re.split(r"\s+#", _at_match.group(1).strip(), maxsplit=1)[0].strip()
+        if _at_raw and not _at_raw.startswith("#"):
+            acceptance_tests = _at_raw
 
     spec = TaskSpec(
         title=title,
@@ -230,6 +246,7 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         source_path=source_path,
         task_type=task_type,
         budget=budget,
+        acceptance_tests=acceptance_tests,
     )
     return spec
 
@@ -597,6 +614,11 @@ task_type:  # 可选。任务类型，优先于关键词检测，经 worker_mode
             # 常用值：security / bugfix / refactor / test / docs；留空 = 关键词自动检测。
 budget:     # 可选。任务级成本预算（USD），如 0.30；注入 cost_control.max_budget_usd（L3 上限），
             # 覆盖 config 默认。留空 = 用 config / CLI --budget 值。
+acceptance_tests:  # 可选。**人写验收测试**目录（相对本 spec 文件，或绝对路径）。
+                   # 非空 ⇒ 自动启用 TDD（L5）：测试冻结后注入 worker 工作树（只读可见），
+                   # worker 实现至测试全绿即完成（红→绿驱动）。目录内需含测试文件，
+                   # 可选 commands.json / commands.txt 声明验收命令；缺注释命令会被忽略。
+                   # 留空 = 不启用（行为同现状）。
 
 ## 1. 目标（做什么）*
 
