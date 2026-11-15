@@ -870,6 +870,18 @@ def _build_task_md(subtask, repo, task_dir, worktree, logger, headless, merge_co
     if _ih_card:
         task_md_parts.append(_ih_card)
 
+    # ── I-7（asset-supply/v1）：跨仓资产供给（分型/模式/知识卡）→ 供给参考注入 ──
+    # 只读 swe-eval 投影件；三过滤在 supply_consumer 内；fail-open 同 I-4。
+    try:
+        from . import supply_consumer as _supply_consumer
+        _supply_section = _supply_consumer.build_supply_section(
+            _spec_cfg, logger=logger, task_dir=task_dir)
+    except Exception as _sc_exc:  # noqa: BLE001 — 供给段绝不阻断任务
+        logger.debug(f"[asset_supply] 供给段构建失败（忽略）: {_sc_exc}")
+        _supply_section = None
+    if _supply_section:
+        task_md_parts.append(_supply_section)
+
     # 注入直接上游子任务的共享上下文（仅依赖图中的直接上游）
     upstream_ids = subtask.get("depends_on", [])
     if upstream_ids:

@@ -1,7 +1,7 @@
 # 配置 Schema 参考文档
 
 > 状态：As-Built（对应 `config.py` `DEFAULT_CONFIG`）
-> 更新日期：2026-10-31（新增 21a `instance_history` 段）
+> 更新日期：2026-11-15（新增 21c `asset_supply` 段；前次 2026-10-31 新增 21a `instance_history` 段）
 > 关联：[spec.md](../spec.md) config.py 接口签名、[ADR-005](adr/ADR-005-cost-control-layers.md) 成本控制层、[timeout-kill-strategy-2026-08-06.md](timeout-kill-strategy-2026-08-06.md) L1/L2/L3
 
 本文档列出 `~/.agent_go/config.json` 的全部顶层配置块、字段、默认值、类型和语义。配置文件不存在时自动创建，与 `DEFAULT_CONFIG` 浅合并（用户配置覆盖默认值）。
@@ -526,6 +526,21 @@ C4 KnowledgeStore：修复重试时向 repair prompt 注入跨任务历史经验
 | `enabled` | bool | `false` | 总开关（默认关）。Spec 声明 `instance_id:` 非空时 cli 自动置 `true` 并写 runtime `_instance_id` 与 meta.json `instance_id`（resume 生效）；未声明 ⇒ 不启用（行为同现状） |
 | `archive_dir` | str | `""` | swe-eval 仓 `results/instance-archive` 的**绝对路径**；空 = 静默不注入。instance_short 派生镜像 swe-eval 规则（含 `ansible-` → 首切后段前 8 字符；否则前 20 字符——双侧同步点，见 ADR-022） |
 | `max_events` | int | `20` | 历史卡最多渲染事件条数（最新在前，体量控制；汇总统计基于全部事件） |
+
+---
+
+## 21c. `asset_supply`（跨仓资产供给参考，ADR-024 / I-7，默认关）
+
+swe-eval 按 D9 hub 文件路径约定产出三件套投影：`results/quality/wiki-export/wiki-cards.jsonl`（知识卡投影，出口三检后）、`results/quality/typology.json`（`typology/v1`）、`meta/patterns/registry.yaml`（`pattern-registry/v1`）。`enabled=true` 时 executor 在 TASK.md「实例历史卡」后注入「## 供给参考」段：实例分型提示＋`status==validated` 过程模式＋`approved ∧ 非 stale ∧ facet 匹配`的知识卡指针（**卡正文不跨仓**）。facet 由 Spec 顶部元数据 `supply_facets: 安全, owasp-agentic-2026` 声明（未声明 = 不做 facet 过滤）。全链 fail-open（未启用/路径缺失/坏行/PyYAML 缺失 → 对应段省略，绝不阻断任务）；`enabled=false`（默认）时零 IO 零注入。详见 [ADR-024](adr/ADR-024-跨仓资产供给-asset-supply-消费.md)。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `false` | 总开关（默认关；**不随 spec 自动启用**——治理门显式 opt-in） |
+| `wiki_export` | str | `""` | swe-eval `results/quality/wiki-export/wiki-cards.jsonl` 绝对路径；空=不渲染知识卡段 |
+| `typology` | str | `""` | swe-eval `results/quality/typology.json` 绝对路径；空=不渲染分型段 |
+| `patterns` | str | `""` | swe-eval `meta/patterns/registry.yaml` 绝对路径；需 PyYAML（dev 依赖），缺失时跳过模式段 |
+| `max_cards` | int | `10` | 知识卡渲染上限 |
+| `max_patterns` | int | `5` | validated 模式渲染上限 |
 
 ---
 

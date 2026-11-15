@@ -179,6 +179,14 @@ DEFAULT_CONFIG = {
         "archive_dir": "",            # swe-eval results/instance-archive 绝对路径（D9 hub 文件路径约定，I-4/ADR-022）
         "max_events": 20,             # 历史卡渲染事件上限（最新在前）
     },
+    "asset_supply": {
+        "enabled": False,             # 总开关（默认关 fail-open；I-7/ADR-024，不随 spec 自动启用）
+        "wiki_export": "",            # swe-eval results/quality/wiki-export/wiki-cards.jsonl 绝对路径
+        "typology": "",               # swe-eval results/quality/typology.json 绝对路径
+        "patterns": "",               # swe-eval meta/patterns/registry.yaml 绝对路径（PyYAML 可选）
+        "max_cards": 10,              # 知识卡供给渲染上限
+        "max_patterns": 5,            # validated 模式渲染上限
+    },
     "fallback": {
         "local_model_url": "http://localhost:4000/v1/chat/completions",
         "local_model_name": "claude-sonnet-4-6",

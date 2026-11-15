@@ -114,6 +114,10 @@ class TaskSpec:
     # 时读 results/instance-archive/{instance_short}.jsonl（D9 hub 文件路径约定，
     # 绝对路径由 config.instance_history.archive_dir 提供）注入实例历史卡。
     instance_id: str = ""
+    # I-7（asset-supply/v1，2026-11-15）：`supply_facets: 安全, owasp-...` 元数据行——
+    # 声明本任务关注的领域/框架 facet。config.asset_supply.enabled=true 时按此过滤
+    # 知识卡投影（跨仓缓存件由 config.asset_supply.* 提供路径）；空 = 不做 facet 过滤。
+    supply_facets: str = ""
 
     @property
     def is_complete(self) -> bool:
@@ -246,6 +250,14 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         _iid_raw = re.split(r"\s+#", _iid_match.group(1).strip(), maxsplit=1)[0].strip()
         if _iid_raw and not _iid_raw.startswith("#"):
             instance_id = _iid_raw
+    # I-7（asset-supply/v1）：解析顶部元数据行 `supply_facets: <facet 列表>`——
+    # 同剥注释纪律；占位行/仅注释 ⇒ 空（不做 facet 过滤）。
+    _sf_match = re.search(r"^supply_facets:[ \t]*([^\n]*)", text, re.MULTILINE)
+    supply_facets = ""
+    if _sf_match:
+        _sf_raw = re.split(r"\s+#", _sf_match.group(1).strip(), maxsplit=1)[0].strip()
+        if _sf_raw and not _sf_raw.startswith("#"):
+            supply_facets = _sf_raw
 
     spec = TaskSpec(
         title=title,
@@ -261,6 +273,7 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         budget=budget,
         acceptance_tests=acceptance_tests,
         instance_id=instance_id,
+        supply_facets=supply_facets,
     )
     return spec
 
@@ -638,6 +651,11 @@ instance_id:  # 可选。绑定 swe-eval 评测实例 ID（跨仓契约 I-4，in
               # 同实例档案（须在 config.instance_history.archive_dir 配置其
               # results/instance-archive 绝对路径），把跨批评测判定/计数注入 TASK.md
               # （L0 级结果，无解法内容）。留空 = 不注入（行为同现状）。
+supply_facets:  # 可选。领域/框架 facet（逗号分隔，如：安全, owasp-agentic-2026）。
+                # 跨仓契约 I-7（asset-supply/v1）：config.asset_supply.enabled=true 时
+                # 按此过滤 swe-eval 知识卡投影（approved ∧ 非 stale ∧ facet 匹配），
+                # 分型/模式/卡指针注入 TASK.md。留空 = 不做 facet 过滤（仍走 approved 门）。
+                # 默认关：须在 config.asset_supply 配置三件套路径并显式启用。
 
 ## 1. 目标（做什么）*
 

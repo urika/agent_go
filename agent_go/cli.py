@@ -1433,6 +1433,13 @@ def cmd_run(args=None):
                 _ih_cfg["enabled"] = True
                 config["instance_history"] = _ih_cfg
             logger.info(f"[instance_history] Spec instance_id 绑定: {_spec_iid}")
+        # I-7（asset-supply/v1）：Spec `supply_facets:` 声明本任务 facet 过滤面。
+        # **不自动启用** asset_supply（治理门保持显式：config.asset_supply.enabled=true）；
+        # 未启用时该绑定零效果。空值 ⇒ 不做 facet 过滤。
+        _spec_facets = str(getattr(spec_obj, "supply_facets", "") or "").strip()
+        if _spec_facets:
+            config["_supply_facets"] = _spec_facets
+            logger.info(f"[asset_supply] Spec supply_facets 绑定: {_spec_facets}")
         # 结构化约束注入（由 generate_plan 的 spec_context 参数消费）
         spec_context, spec_req_ids, spec_ac_ids = _build_spec_context(spec_obj)
         # 后段注入（spec 闭环）：§5 验收 + §3 范围 存入 runtime config，供 _build_task_md 注入 TASK.md
@@ -1718,6 +1725,8 @@ def cmd_run(args=None):
         "spec_snapshot": spec_snapshot,
         # FR-A11（I-4）：swe-eval 实例绑定 ID（空 = 未绑定；executor 据此注入实例历史卡，resume 生效）
         "instance_id": (getattr(spec_obj, "instance_id", "") or "").strip() if spec_obj else "",
+        # I-7（asset-supply/v1）：facet 过滤声明（空 = 不过滤；resume 经 meta 兜底生效）
+        "supply_facets": (getattr(spec_obj, "supply_facets", "") or "").strip() if spec_obj else "",
         # spec 级稳定 ID 持久化（traceability 的 spec 侧输入；空列表 = 无 spec 任务）
         "requirement_ids": spec_req_ids,
         "acceptance_criteria_ids": spec_ac_ids,

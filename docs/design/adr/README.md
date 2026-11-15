@@ -26,3 +26,4 @@
 - [ADR-020 长跑硬化 Durable State（Proposed，U2：波次/attempt 级断点 + recover 长窗口扩展）](ADR-020-long-run-durable-state.md)
 - [ADR-021 自引用开发隔离与子命令注册器（Accepted 2026-10-27：三层自动隔离 + commands/ 插件目录零 cli.py 修改）](ADR-021-self-dev-isolation-and-registry.md)
 - [ADR-022 实例历史卡——instance-archive 消费（Implemented 2026-10-31，FR-A11/I-4：spec instance_id 绑定，executor 注入 TASK.md，默认关）](ADR-022-实例历史卡-instance-archive-消费.md)
+- [ADR-024 跨仓资产供给——asset-supply 消费（Implemented 2026-11-15，I-7：spec supply_facets 绑定，executor 注入 TASK.md，默认关）](ADR-024-跨仓资产供给-asset-supply-消费.md)

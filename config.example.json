@@ -135,6 +135,15 @@
     "archive_dir": "",
     "max_events": 20
   },
+  "asset_supply": {
+    "_comment": "跨仓资产供给（跨仓契约 I-7，asset-supply/v1，ADR-024）：读 swe-eval 三件套投影（wiki-cards.jsonl / typology.json / registry.yaml）渲染供给参考段注入 TASK.md；三过滤 approved∧非 stale∧facet；全链 fail-open，默认关",
+    "enabled": false,
+    "wiki_export": "",
+    "typology": "",
+    "patterns": "",
+    "max_cards": 10,
+    "max_patterns": 5
+  },
   "fallback": {
     "local_model_url": "http://localhost:8000/v1/chat/completions",
     "local_model_name": "qwen",
