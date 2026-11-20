@@ -19,7 +19,17 @@ from .utils import read_reference_docs, _detect_tool_versions
 from .events import emit_event
 from .pipeline import _run_pipeline
 from .skills import load_skills, discover_skills, render_skill_for_plan, list_skills
-from .spec import parse_spec, validate_spec_l1, render_spec_template, detect_step_conflicts, extract_do_not_touch
+from .spec import (
+    parse_spec,
+    validate_spec_l1,
+    render_spec_template,
+    detect_step_conflicts,
+    extract_do_not_touch,
+    resolve_spec_mode,
+    write_spec_snapshot,
+    record_spec_revision,
+    SpecSnapshotError,
+)
 from .agents import load_agent_type, list_agent_types
 from .eval import cmd_eval
 from .replay import cmd_replay
@@ -72,6 +82,9 @@ def _build_parser():
     run_parser.add_argument("--docs", help="Comma-separated list of reference document paths")
     run_parser.add_argument("--spec", dest="spec_path", default=None,
                             help="Task Spec 文件路径（结构化输入契约，SDD）。读取后按 7 章节解析注入 Plan prompt；通过 L1 准入审查后方可执行")
+    run_parser.add_argument("--spec-mode", dest="spec_mode", choices=["anchored", "off"], default=None,
+                            help="Spec-Anchored 模式（L3，opt-in）。anchored 要求逐 AC 证据与不可变规格快照；"
+                                 "覆盖规格头 spec_mode；--force 一律 off。默认 off（与现网语义一致）")
     run_parser.add_argument("--pack", dest="pack", default=None, metavar="NAME",
                             help="场景包名称（ENT-7）。加载内置/用户包并深合并 config_overlay；包内 spec_template 在未给 --spec 时注入准入")
     run_parser.add_argument("--force", action="store_true",
@@ -225,6 +238,15 @@ def _build_parser():
     spec_validate_parser = spec_sub.add_parser("validate", help="对 Spec 文件运行 L1 准入审查")
     spec_validate_parser.add_argument("spec_path", help="Task Spec 文件路径")
     spec_validate_parser.add_argument("repo", nargs="?", help="仓库路径（用于文件路径校验）")
+    spec_validate_parser.add_argument("--spec-mode", dest="spec_mode", choices=["anchored", "off"], default=None,
+                                      help="覆盖规格头 spec_mode；与 run --spec-mode 共用同一解析函数")
+    spec_check_parser = spec_sub.add_parser("check", help="为锚定任务写入人工完成证明（human-check）")
+    spec_check_parser.add_argument("--task", required=True, help="任务 ID")
+    spec_check_parser.add_argument("--ac", required=True, help="AC ID（必须在规格中声明为 human-check）")
+    spec_check_parser.add_argument("--note", required=True, help="人工检查说明")
+    spec_revise_parser = spec_sub.add_parser("revise", help="为锚定任务记录一次规格修订")
+    spec_revise_parser.add_argument("--task", required=True, help="任务 ID")
+    spec_revise_parser.add_argument("--spec", dest="spec_path", required=True, help="修订后的 Spec 路径")
 
     # skills 子命令
     skills_parser = subparsers.add_parser("skills", help="List available Skills")
@@ -452,6 +474,16 @@ def _build_parser():
     deviation_parser = subparsers.add_parser("deviation", help="Show Spec/Architecture/acceptance deviation records")
     deviation_parser.add_argument("task_id", nargs="?", default=None,
                                   help="Task ID（缺省时聚合全部任务）")
+    deviation_parser.add_argument("--task", dest="anchor_task", default=None,
+                                  help="resolve: 任务 ID（也可用位置参数）")
+    deviation_parser.add_argument("--ac", dest="anchor_ac", default=None,
+                                  help="保留字段（resolve 不使用）")
+    deviation_parser.add_argument("--deviation", dest="deviation_id", default=None,
+                                  help="resolve: 偏差 ID")
+    deviation_parser.add_argument("--decision", default=None,
+                                  help="resolve: approve|modify_spec|reject|rework|superseded")
+    deviation_parser.add_argument("--note", dest="deviation_note", default=None,
+                                  help="resolve: 决议说明")
     deviation_parser.add_argument("--json", action="store_true", dest="json_mode",
                                   help="Output as JSON")
     decision_parser = subparsers.add_parser("decision", help="决策记录（decision log）：查看/审计关键配置与模型决策")
@@ -565,6 +597,17 @@ def _build_parser():
     kanban_batch_parser.add_argument("--timeout", type=int, default=3600,
                                      help="单任务超时秒数（默认 3600）")
     kanban_batch_parser.add_argument("--json", action="store_true", dest="json_mode", help="输出 JSON")
+    kanban_decompose_parser = kanban_sub.add_parser(
+        "decompose", help="把复杂需求拆解为功能单元与 Task Spec（可选建卡；与 Web 共用同一服务）")
+    kanban_decompose_parser.add_argument("--requirement", "-r", default="", help="需求原文")
+    kanban_decompose_parser.add_argument("--file", "-f", default="", help="从文件读取需求（与 --requirement 二选一）")
+    kanban_decompose_parser.add_argument("--repo", default="", help="目标仓库（建卡/范围提示）")
+    kanban_decompose_parser.add_argument("--stage", default="brainstorm",
+                                         help="建卡目标列（默认 brainstorm）")
+    kanban_decompose_parser.add_argument("--auto-create", dest="auto_create", action="store_true",
+                                         help="同时创建 implementation 卡片（带 spec_path）")
+    kanban_decompose_parser.add_argument("--json", action="store_true", dest="json_mode",
+                                         help="输出 JSON")
     kanban_import_parser = kanban_sub.add_parser("import-spec", help="从 Task Spec 需求文档生成看板卡片")
     kanban_import_parser.add_argument("spec_path", help="Task Spec 文件路径（.md）")
     kanban_import_parser.add_argument("--stage", default="brainstorm",
@@ -1068,6 +1111,12 @@ def cmd_run(args=None):
         _LazyConsole().warning(
             "自引用开发检测：目标仓库为 agent_go 本身——启用安全护栏"
             "（核心文件硬阻断 + 人工确认强制 + 重试降限）")
+    # P0（ADR-023）：effects 开启时补投上次崩溃遗留的副作用（默认关＝零动作）
+    try:
+        from . import effects as _effects
+        _effects.recover()
+    except Exception:  # noqa: BLE001 — 补投失败绝不阻断新任务
+        pass
     task = args.task
     doc_paths = [p.strip() for p in args.docs.split(",")] if args.docs else []
     spec_path = Path(args.spec_path).resolve() if getattr(args, "spec_path", None) else None
@@ -1348,6 +1397,8 @@ def cmd_run(args=None):
     spec_obj = None
     spec_context = ""
     spec_snapshot = ""
+    spec_hash = ""
+    spec_mode = "off"
     spec_do_not_touch: list[str] = []
     spec_req_ids: list[str] = []
     spec_ac_ids: list[str] = []
@@ -1359,18 +1410,35 @@ def cmd_run(args=None):
         if spec_obj is None:
             console.error(f"Spec 解析失败: {spec_path}")
             sys.exit(EX_USAGE)
-        # A4 spec 快照：拷贝 SPEC.md 到 task_dir，保证任务可复现（SpecSource 演化不影响历史任务）
-        try:
-            _snap = task_dir / "spec_snapshot.md"
-            _snap.write_text(spec_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
-            spec_snapshot = "spec_snapshot.md"
-        except OSError as _se:
-            logger.warning(f"[spec] 快照保存失败（非关键）: {_se}")
+        # Spec-Anchored（L3，第一刀）：CLI 覆盖规格头，--force 一律 off。
+        spec_mode = resolve_spec_mode(
+            getattr(args, "spec_mode", None),
+            getattr(spec_obj, "spec_mode", ""),
+            force_spec,
+        )
+        if spec_mode == "anchored":
+            # 不可变快照：按原始字节写入 spec_snapshots/<sha256>.md。写入/读回失败
+            # 不得进入执行（REQ-005）；指针必须等于按哈希构造的规范相对路径（REQ-019）。
+            try:
+                spec_bytes = spec_path.read_bytes()
+                spec_hash, spec_snapshot = write_spec_snapshot(task_dir, spec_bytes)
+            except (OSError, SpecSnapshotError) as _se:
+                console.error(f"❌ 锚定任务的规格快照不可用，拒绝开跑: {_se}")
+                sys.exit(EX_ERROR)
+            console.print(f"🔒 Spec-Anchored: {spec_hash[:12]}（不可变快照）")
+        else:
+            # A4 spec 快照：拷贝 SPEC.md 到 task_dir，保证任务可复现（SpecSource 演化不影响历史任务）
+            try:
+                _snap = task_dir / "spec_snapshot.md"
+                _snap.write_text(spec_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+                spec_snapshot = "spec_snapshot.md"
+            except OSError as _se:
+                logger.warning(f"[spec] 快照保存失败（非关键）: {_se}")
         console.print(f"📋 Task Spec: {spec_obj.title or spec_path.name}")
         # --yes 模式仍跑 L1（确定性检查，0 误判，不跳过）；--force 全跳过
         if not force_spec:
             console.print("🔍 L1 准入审查中...")
-            violations = validate_spec_l1(spec_obj, repo)
+            violations = validate_spec_l1(spec_obj, repo, anchored=(spec_mode == "anchored"))
             errors = [v for v in violations if v.severity != "warning"]
             warnings_ = [v for v in violations if v.severity == "warning"]
             if warnings_:
@@ -1723,6 +1791,10 @@ def cmd_run(args=None):
         "plan_repairable_issue_count": plan_quality.get("plan_repairable_issue_count", 0),
         "architecture_review": architecture_review,
         "spec_snapshot": spec_snapshot,
+        "spec_path": str(spec_path) if spec_path else "",
+        # Spec-Anchored（L3）：只有锚定任务才有 spec_hash；off 任务保留旧语义。
+        "spec_mode": spec_mode,
+        "spec_hash": spec_hash,
         # FR-A11（I-4）：swe-eval 实例绑定 ID（空 = 未绑定；executor 据此注入实例历史卡，resume 生效）
         "instance_id": (getattr(spec_obj, "instance_id", "") or "").strip() if spec_obj else "",
         # I-7（asset-supply/v1）：facet 过滤声明（空 = 不过滤；resume 经 meta 兜底生效）
@@ -1943,6 +2015,12 @@ def cmd_resume(args=None):
     if not task_dir.exists():
         console.print(f"任务不存在: {task_id}")
         sys.exit(EX_USAGE)
+    # P0（ADR-023）：恢复前补投上次崩溃遗留的副作用（默认关＝零动作）
+    try:
+        from . import effects as _effects
+        _effects.recover()
+    except Exception:  # noqa: BLE001 — 补投失败不阻断恢复
+        pass
     # logger 需在 result.json 恢复循环之前初始化，否则损坏文件触发 UnboundLocalError
     logger = setup_logger(task_id, task_dir)
     meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
@@ -2296,6 +2374,12 @@ def cmd_show(args=None):
     console.print(f"📝 {meta['task']}")
     console.print(f"📁 {meta['repo']}")
     console.print(f"📊 {meta.get('status','unknown')}")
+    # P2/ADR-023：由已存事实派生的 ticket 阶段（person/review 等），不写回 meta
+    try:
+        from .stage import stage_label
+        console.print(f"🧭 阶段: {stage_label(meta)}")
+    except Exception:  # noqa: BLE001 — 展示失败不影响 show
+        pass
     # M4 goal 回溯：合规度不足时显式提示（执行全过但漏验收不得静默）
     _ga = meta.get("goal_adherence") or {}
     if _ga.get("level") and _ga["level"] != "unknown":
@@ -2949,6 +3033,14 @@ def _show_plan_diff(task_dir: Path, v1: int, v2: Optional[int] = None) -> None:
     console.sep("=", 68)
 
 
+def _spec_identity_block(meta: dict) -> str:
+    """ADR-025 §2.7 / REQ-013：锚定任务的 PR 正文携带规格路径与哈希。"""
+    if str(meta.get("spec_mode") or "off") != "anchored":
+        return ""
+    path = meta.get("spec_path") or meta.get("spec_snapshot") or "<task-spec>"
+    return f"\nSpec: {path}\nSpec-Hash: {meta.get('spec_hash') or ''}\n"
+
+
 def cmd_pr(args=None):
     """根据已完成任务的 meta.json + git log 生成并推送 PR。"""
     if args and hasattr(args, 'task_id'):
@@ -3029,6 +3121,8 @@ def cmd_pr(args=None):
     if meta.get("issue"):
         pr_body = f"Fixes #{meta['issue']}\n\n{pr_body}"
 
+    pr_body += _spec_identity_block(meta)
+
     # M1.2: --push 推 delivery branch 到远程（不推 HEAD 到 base branch）。
     # 禁止把当前工作目录 HEAD 误推到目标分支——只推 task 的 delivery branch。
     delivery_branch = meta.get("delivery_branch") or ""
@@ -3105,14 +3199,13 @@ def cmd_pr(args=None):
                 meta["pr_head"] = head
                 meta["pr_base"] = base
                 meta["delivery_attempted"] = True
-                meta["delivery_failed"] = False
                 meta["delivery_error"] = ""
-                meta.pop("accepted_delivery_reasons", None)
-                meta["accepted_delivery"] = True
-                if meta.get("status_schema_version"):
-                    meta["status"] = "ACCEPTED_DELIVERY"
-                from .planning import refresh_goal_adherence  # ISSUE-52
-                refresh_goal_adherence(meta)
+                # ADR-025 §2.4：成功状态只由 finalize_delivery 写入
+                if str(meta.get("spec_mode") or "off") == "anchored":
+                    from .delivery import record_pr_evidence
+                    record_pr_evidence(meta, repo, pr_url, head, base)
+                from .delivery import finalize_delivery
+                finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="unconditional")
                 (task_dir / "meta.json").write_text(
                     json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             else:
@@ -3129,14 +3222,12 @@ def cmd_pr(args=None):
                     meta["pr_head"] = head
                     meta["pr_base"] = base
                     meta["delivery_attempted"] = True
-                    meta["delivery_failed"] = False
                     meta["delivery_error"] = ""
-                    meta.pop("accepted_delivery_reasons", None)
-                    meta["accepted_delivery"] = True
-                    if meta.get("status_schema_version"):
-                        meta["status"] = "ACCEPTED_DELIVERY"
-                    from .planning import refresh_goal_adherence  # ISSUE-52
-                    refresh_goal_adherence(meta)
+                    if str(meta.get("spec_mode") or "off") == "anchored":
+                        from .delivery import record_pr_evidence
+                        record_pr_evidence(meta, repo, pr_url, head, base)
+                    from .delivery import finalize_delivery
+                    finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="unconditional")
                     (task_dir / "meta.json").write_text(
                         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
                     console.print("PR 元数据已持久化，任务标记为 ACCEPTED_DELIVERY")
@@ -3162,26 +3253,40 @@ def cmd_pr(args=None):
             os.unlink(pr_file)
 
 
+_PR_QUERY_ATTEMPTS = 3
+
+
 def _fetch_merged_pr_commit(pr_url: str, repo: str) -> str:
-    """若 ``pr_url`` 对应的 PR 已在 GitHub 合并，返回其 merge commit sha；否则返回空串。"""
+    """若 ``pr_url`` 对应的 PR 已在 GitHub 合并，返回其 merge commit sha；否则返回空串。
+
+    ADR-025 §2.11：瞬时失败（超时 / 网络错误 / 5xx）最多 3 次指数退避后放弃；
+    查询成功但未合并是确定性结论，不重试。
+    """
     if not pr_url or not repo or not Path(repo).exists() or not shutil.which("gh"):
         return ""
     import re as _re
     m = _re.search(r"/pull/(\d+)", pr_url)
     if not m:
         return ""
-    try:
-        r = subprocess.run(
-            ["gh", "pr", "view", m.group(1), "--json", "state,mergeCommit,mergedAt"],
-            cwd=str(Path(repo)), capture_output=True, text=True, timeout=30,
-        )
-        if r.returncode != 0:
-            return ""
-        data = json.loads(r.stdout or "{}")
-        if data.get("state") == "MERGED":
-            return (data.get("mergeCommit") or {}).get("oid", "") or ""
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
-        pass
+    for attempt in range(_PR_QUERY_ATTEMPTS):
+        try:
+            r = subprocess.run(
+                ["gh", "pr", "view", m.group(1), "--json", "state,mergeCommit,mergedAt"],
+                cwd=str(Path(repo)), capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        if r is not None and r.returncode == 0:
+            try:
+                data = json.loads(r.stdout or "{}")
+            except json.JSONDecodeError:
+                data = None
+            if isinstance(data, dict):
+                if data.get("state") == "MERGED":
+                    return (data.get("mergeCommit") or {}).get("oid", "") or ""
+                return ""
+        if attempt + 1 < _PR_QUERY_ATTEMPTS:
+            time.sleep(2 ** attempt)
     return ""
 
 
@@ -3246,14 +3351,12 @@ def cmd_merge(args=None):
         if _merged:
             meta["explicit_merge_commit"] = _merged
             meta["delivery_attempted"] = True
-            meta["delivery_failed"] = False
             meta["delivery_error"] = ""
-            meta.pop("accepted_delivery_reasons", None)
-            meta["accepted_delivery"] = True
-            if meta.get("status_schema_version"):
-                meta["status"] = "ACCEPTED_DELIVERY"
-            from .planning import refresh_goal_adherence  # ISSUE-52
-            refresh_goal_adherence(meta)
+            if str(meta.get("spec_mode") or "off") == "anchored":
+                from .delivery import record_merge_evidence
+                record_merge_evidence(meta, repo, _merged, meta.get("target_branch") or meta.get("base_branch"))
+            from .delivery import finalize_delivery
+            finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="unconditional")
             (task_dir / "meta.json").write_text(
                 json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             console.success(f"PR {_pr_url} 已在 GitHub 合并，已同步 explicit_merge_commit={_merged[:12]}")
@@ -3345,17 +3448,12 @@ def cmd_merge(args=None):
                 sys.exit(EX_SYSTEM)
             meta["explicit_merge_commit"] = merge_commit
             meta["delivery_attempted"] = True
-            meta["delivery_failed"] = False
             meta["delivery_error"] = ""
-            meta.pop("accepted_delivery_reasons", None)
-            if not any(
-                r.get("status") in ("failed", "blocked") for r in meta.get("results", [])
-            ):
-                meta["accepted_delivery"] = True
-                if meta.get("status_schema_version"):
-                    meta["status"] = "ACCEPTED_DELIVERY"
-            from .planning import refresh_goal_adherence  # ISSUE-52
-            refresh_goal_adherence(meta)
+            if str(meta.get("spec_mode") or "off") == "anchored":
+                from .delivery import record_merge_evidence
+                record_merge_evidence(meta, repo, merge_commit, target)
+            from .delivery import finalize_delivery
+            finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="no_failures")
             (task_dir / "meta.json").write_text(
                 json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             console.success(f"已合并到 {target}: {merge_commit[:12]}（策略 {_strategy}）")
@@ -3675,6 +3773,58 @@ def cmd_report(args=None) -> None:
     console.success(f"报告已导出: {path}")
 
 
+def cmd_kanban_decompose(args) -> None:
+    """kanban decompose：复杂需求 → 功能单元 → Task Spec（可选建卡）。
+
+    与 Web 的 POST /api/kanban/decompose 共用 requirement_decompose 服务，
+    prompt、落盘位置与建卡语义没有第二套。
+    """
+    from .requirement_decompose import RequirementDecomposeError, decompose_requirement
+
+    _con = _LazyConsole()
+    requirement = str(getattr(args, "requirement", "") or "").strip()
+    file_path = str(getattr(args, "file", "") or "").strip()
+    if file_path:
+        try:
+            requirement = Path(file_path).read_text(encoding="utf-8")
+        except OSError as exc:
+            _con.error(f"读取需求文件失败: {exc}")
+            sys.exit(EX_USAGE)
+    if not requirement.strip():
+        _con.error("需要 --requirement 或 --file 提供需求原文")
+        sys.exit(EX_USAGE)
+
+    try:
+        result = decompose_requirement(
+            requirement,
+            repo=str(getattr(args, "repo", "") or "").strip(),
+            stage=str(getattr(args, "stage", "") or "brainstorm"),
+            auto_create=bool(getattr(args, "auto_create", False)),
+            logger=logging.getLogger("agent_go"),
+        )
+    except RequirementDecomposeError as exc:
+        _con.error(f"需求拆解失败: {exc}")
+        sys.exit(EX_ERROR)
+
+    if bool(getattr(args, "json_mode", False)):
+        _con.force(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    _con.print(f"\n🧩 拆解出 {len(result['units'])} 个功能单元：")
+    for i, unit in enumerate(result["units"], 1):
+        _con.print(f"  {i}. {unit.get('title')}（{unit.get('task_type', 'feature')}）")
+    _con.print("\n📄 Task Spec：")
+    for spec in result["specs"]:
+        _con.print(f"  - {spec['spec_path']}")
+    if result["cards"]:
+        _con.print("\n🗂️ 已建卡：")
+        for card in result["cards"]:
+            if card.get("card_id"):
+                _con.print(f"  - {card['card_id']} [{card.get('automation')}] {card['unit']}")
+            else:
+                _con.print(f"  - ⚠️ {card['unit']}: {card.get('error')}")
+    _con.print("\n下一步：人工 review Spec → `agent_go spec validate <path> <repo>` → 派发执行")
+
+
 def cmd_kanban_batch(args) -> None:
     """本地后台队列批量执行（§7.13 后续）：串行跑看板卡片；默认 dry-run，--yes 才启动。
 
@@ -3797,8 +3947,22 @@ def cmd_config(args=None) -> None:
     config = load_config()
     console.print(json.dumps(config, indent=2, ensure_ascii=False))
 
+def _anchor_actor() -> str:
+    """ADR-025 §2.10：actor 只能来自 rbac.resolve_identity，不接受自由填写。"""
+    try:
+        from .rbac import resolve_identity
+        identity = resolve_identity({}, load_config())
+        if identity is None:
+            return ""
+        if identity.mode == "token" and identity.user == "open":
+            return "local:open"
+        return f"{identity.role}:{identity.user}"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def cmd_spec(args) -> None:
-    """Task Spec 工具：template（生成模板）/ validate（L1 准入审查）。"""
+    """Task Spec 工具：template / validate / check（人工完成证明）。"""
     sub = getattr(args, "spec_subcommand", None)
     if sub == "template":
         repo = Path(args.repo).resolve() if args.repo else None
@@ -3823,10 +3987,18 @@ def cmd_spec(args) -> None:
             console.error(f"Spec 解析失败: {spec_path}")
             sys.exit(EX_USAGE)
         repo = Path(args.repo).resolve() if args.repo else None
-        violations = validate_spec_l1(spec, repo)
+        # 与 `run --spec` 共用唯一解析函数（REQ-003）：CLI 覆盖规格头，--force 不存在于
+        # validate，故只按 CLI/规格头判定。锚定任务追加 AC 语法与 §3 范围声明检查。
+        spec_mode = resolve_spec_mode(
+            getattr(args, "spec_mode", None),
+            getattr(spec, "spec_mode", ""),
+            False,
+        )
+        violations = validate_spec_l1(spec, repo, anchored=(spec_mode == "anchored"))
         errors = [v for v in violations if v.severity != "warning"]
         warnings_ = [v for v in violations if v.severity == "warning"]
         console.print(f"\n📋 Task Spec: {spec.title or spec_path.name}")
+        console.print(f"   模式: {spec_mode}")
         console.print(f"   完整性: {'✅ 全部必填章节就绪' if spec.is_complete else '❌ 缺失必填章节'}")
         if spec.source_path:
             console.print(f"   来源: {spec.source_path}")
@@ -3848,10 +4020,68 @@ def cmd_spec(args) -> None:
                     console.print(f"     💡 {v.suggestion}")
         if errors:
             sys.exit(EX_ERROR)
+    elif sub == "check":
+        task_id = args.task
+        task_dir = AGENT_GO_DIR / task_id
+        if not task_dir.exists():
+            console.error(f"任务不存在: {task_id}")
+            sys.exit(EX_USAGE)
+        try:
+            meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            console.error(f"meta.json 不可读: {task_dir}")
+            sys.exit(EX_ERROR)
+        actor = _anchor_actor()
+        if not actor:
+            console.error("无法解析 actor（请检查 web.identity_mode / token 配置）")
+            sys.exit(EX_ERROR)
+        repo = meta.get("repo") or None
+        try:
+            from .anchor_commands import append_human_check
+            record = append_human_check(
+                task_dir, args.ac, args.note, actor,
+                repo=Path(repo) if repo else None,
+            )
+        except ValueError as exc:
+            console.error(f"人工完成证明写入失败: {exc}")
+            sys.exit(EX_ERROR)
+        console.print(f"✅ 已写入 {record['ac_id']} 人工完成证明（commit={record['commit_hash'][:12]}）")
+    elif sub == "revise":
+        task_dir = AGENT_GO_DIR / args.task
+        if not task_dir.exists():
+            console.error(f"任务不存在: {args.task}")
+            sys.exit(EX_USAGE)
+        try:
+            meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            console.error(f"meta.json 不可读: {task_dir}")
+            sys.exit(EX_ERROR)
+        if str(meta.get("spec_mode") or "off") != "anchored":
+            console.error("只有锚定任务支持规格修订")
+            sys.exit(EX_USAGE)
+        spec_file = Path(args.spec_path)
+        if not spec_file.exists():
+            console.error(f"Spec 文件不存在: {spec_file}")
+            sys.exit(EX_USAGE)
+        try:
+            new_hash, new_rel = record_spec_revision(task_dir, meta, spec_file.read_bytes())
+        except (OSError, SpecSnapshotError, ValueError) as exc:
+            console.error(f"规格修订失败: {exc}")
+            sys.exit(EX_ERROR)
+        meta["accepted_delivery"] = False
+        meta["accepted_delivery_reasons"] = ["spec_revised_pending_reverify"]
+        if meta.get("status_schema_version"):
+            meta["status"] = "DELIVERY_READY"
+        (task_dir / "meta.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        console.print(f"✅ 规格已修订 → {new_hash[:12]}（{new_rel}）")
+        console.print("   旧快照按哈希保留；旧 AC 证据失效，需重验后才能成功")
     else:
-        console.print("Usage: agent_go spec <template|validate> [args]")
+        console.print("Usage: agent_go spec <template|validate|check|revise> [args]")
         console.print("  template [repo] [--output PATH]  生成空白 Task Spec 模板")
         console.print("  validate <spec_path> [repo]       对 Spec 文件运行 L1 准入审查")
+        console.print("  check --task ID --ac AC-001 --note TEXT  写入人工完成证明（human-check）")
+        console.print("  revise --task ID --spec PATH     记录规格修订（新快照，旧证据失效）")
 
 def _prune_fixture_repo_worktrees(fixtures_base: str = "eval_suite/fixtures") -> None:
     """清理 fixture 仓库与历史任务关联仓库的失效 worktree 注册（ISSUE-38）。
@@ -4341,12 +4571,47 @@ def cmd_decision(args) -> None:
 
 
 def cmd_deviation(args) -> None:
-    """M2.5: 展示 Spec/架构/验收偏差记录与聚合。"""
+    """M2.5: 展示偏差记录与聚合；resolve 追加决议事件（ADR-025 §3.6）。"""
     from .console import _LazyConsole
     from .deviation import aggregate_deviations, load, load_all
 
     _con = _LazyConsole()
     task_id = getattr(args, "task_id", None)
+
+    # `deviation resolve --task ... --deviation ... --decision ...`（兼容旧的位置参数用法）
+    if getattr(args, "deviation_id", None) and getattr(args, "decision", None):
+        resolve_task = getattr(args, "anchor_task", None) or task_id
+        if not resolve_task:
+            _con.error("resolve 需要 --task <task-id>")
+            sys.exit(EX_USAGE)
+        task_dir = AGENT_GO_DIR / resolve_task
+        if not task_dir.exists():
+            _con.error(f"任务不存在: {resolve_task}")
+            sys.exit(EX_USAGE)
+        try:
+            meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _con.error(f"meta.json 不可读: {task_dir}")
+            sys.exit(EX_ERROR)
+        actor = _anchor_actor()
+        if not actor:
+            _con.error("无法解析 actor（请检查 web.identity_mode / token 配置）")
+            sys.exit(EX_ERROR)
+        try:
+            from .anchor_commands import append_deviation_resolution
+            record = append_deviation_resolution(
+                task_dir,
+                args.deviation_id,
+                args.decision,
+                getattr(args, "deviation_note", None) or "",
+                actor,
+                str(meta.get("spec_hash") or ""),
+            )
+        except ValueError as exc:
+            _con.error(f"决议写入失败: {exc}")
+            sys.exit(EX_ERROR)
+        _con.print(f"✅ 已记录决议 {record['decision']} → {record['deviation_id']}")
+        return
     if task_id:
         task_dir = AGENT_GO_DIR / task_id
         if not task_dir.exists():
@@ -4460,9 +4725,13 @@ def cmd_triggers(args=None) -> None:
         return
     _con.title(f"⚡ 触发动作 x{len(actions)}")
     for a in actions:
-        card = a.get("kanban_card") or {}
-        _con.print(f"  [{a.get('trigger')}] {card.get('title') or card.get('id') or '?'}"
-                   f" → 列 {card.get('column') or '?'}")
+        card = a.get("kanban_card") or a.get("would_accept") or {}
+        title = card.get("title") or card.get("id") or "?"
+        stage = card.get("stage") or card.get("column") or "?"
+        if a.get("accept_mode") == "observe":
+            _con.print(f"  [{a.get('trigger')}] {title} → 列 {stage}（observe：仅记录，未建卡）")
+        else:
+            _con.print(f"  [{a.get('trigger')}] {title} → 列 {stage}")
 
 
 def cmd_verify_dual(args=None) -> None:
@@ -5473,8 +5742,10 @@ def main() -> None:
                 cmd_kanban_import_spec(args)
             elif sub == "batch":
                 cmd_kanban_batch(args)
+            elif sub == "decompose":
+                cmd_kanban_decompose(args)
             else:
-                console.print("Usage: agent_go kanban <import-spec|batch> [args]")
+                console.print("Usage: agent_go kanban <decompose|import-spec|batch> [args]")
         elif args.command == "spec":
             cmd_spec(args)
         elif args.command == "clean":

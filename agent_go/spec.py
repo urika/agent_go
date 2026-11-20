@@ -26,12 +26,13 @@ L1 通过后返回结构化 TaskSpec，由 generate_plan 注入 prompt。
 """
 
 import ast
+import hashlib
 import re
 import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .utils import SAFE_VERIFICATION_PREFIXES, classify_verification_scope
 
@@ -44,6 +45,15 @@ __all__ = [
     "render_spec_template",
     "extract_file_paths",
     "detect_step_conflicts",
+    # Spec-Anchored L3（第一刀）
+    "SpecSnapshotError",
+    "resolve_spec_mode",
+    "parse_ac_declarations",
+    "write_spec_snapshot",
+    "canonical_snapshot_relpath",
+    "load_spec_snapshot",
+    "parse_scope_declaration",
+    "find_scope_violations",
 ]
 
 logger = logging.getLogger(__name__)
@@ -118,6 +128,9 @@ class TaskSpec:
     # 声明本任务关注的领域/框架 facet。config.asset_supply.enabled=true 时按此过滤
     # 知识卡投影（跨仓缓存件由 config.asset_supply.* 提供路径）；空 = 不做 facet 过滤。
     supply_facets: str = ""
+    # Spec-Anchored L3（2026-11-20）：顶部 `spec_mode: anchored|off` 声明。空 = 未指定
+    # （按 off 处理）。CLI `--spec-mode` 覆盖此值；`--force` 一律 off。见需求 v1.4 §3.1。
+    spec_mode: str = ""
 
     @property
     def is_complete(self) -> bool:
@@ -258,6 +271,14 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         _sf_raw = re.split(r"\s+#", _sf_match.group(1).strip(), maxsplit=1)[0].strip()
         if _sf_raw and not _sf_raw.startswith("#"):
             supply_facets = _sf_raw
+    # Spec-Anchored L3：解析顶部 `spec_mode: anchored|off`（独立一行）。只认这两个值；
+    # 其他取值/占位行一律按「未指定」处理（→ off），避免把拼写错误静默升为锚定。
+    _sm_match = re.search(r"^spec_mode:[ \t]*([^\n]*)", text, re.MULTILINE)
+    spec_mode = ""
+    if _sm_match:
+        _sm_raw = re.split(r"\s+#", _sm_match.group(1).strip(), maxsplit=1)[0].strip().lower()
+        if _sm_raw in ("anchored", "off"):
+            spec_mode = _sm_raw
 
     spec = TaskSpec(
         title=title,
@@ -274,6 +295,7 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         acceptance_tests=acceptance_tests,
         instance_id=instance_id,
         supply_facets=supply_facets,
+        spec_mode=spec_mode,
     )
     return spec
 
@@ -542,12 +564,18 @@ def _cmd_matches_whitelist(cmd: str) -> bool:
 
 # ─── L1 硬门禁 ────────────────────────────────────────────────────────
 
-def validate_spec_l1(spec: TaskSpec, repo: Optional[Path] = None) -> list[SpecViolation]:
+def validate_spec_l1(
+    spec: TaskSpec,
+    repo: Optional[Path] = None,
+    anchored: bool = False,
+) -> list[SpecViolation]:
     """L1 硬门禁：4 项确定性检查。返回违规列表（空列表 = 通过）。
 
     Args:
         spec: 解析后的 TaskSpec
         repo: 仓库路径（用于文件路径校验；None 时跳过路径检查）
+        anchored: 是否为 Spec-Anchored 任务。True 时追加 AC 行语法（§3.2）与
+            §3 范围声明（§3.9）的确定性检查；False 时行为与历史版本逐字一致。
 
     Returns:
         SpecViolation 列表。空列表表示全部通过。
@@ -626,6 +654,27 @@ def validate_spec_l1(spec: TaskSpec, repo: Optional[Path] = None) -> list[SpecVi
             suggestion="建议格式：- [ ] AC-001 登录返回 JWT：`pytest tests/test_login.py::test_login`",
             severity="warning",
         ))
+
+    # 检查 7-8（仅锚定任务）：AC 行语法 + §3 范围声明。非锚定任务不执行，
+    # 保证 REQ-002（无 Spec/非锚定交付语义与现网一致）。
+    if anchored:
+        _, ac_errors = parse_ac_declarations(spec.acceptance)
+        violations.extend(ac_errors)
+        scope_decl = parse_scope_declaration(spec.scope)
+        if not scope_decl["in_scope"] and not scope_decl["errors"]:
+            violations.append(SpecViolation(
+                check="scope_decl",
+                section="3",
+                message="锚定任务的 §3 缺少可解析的 in-scope 声明",
+                suggestion="例：in-scope: `agent_go/spec.py` / in-scope: `tests/`（目录以 / 结尾）",
+            ))
+        for err in scope_decl["errors"]:
+            violations.append(SpecViolation(
+                check="scope_decl",
+                section="3",
+                message=f"§3 范围声明非法：{err}",
+                suggestion="路径须为仓库相对路径，不接受绝对路径、`.`/`..` 段、glob 或空路径",
+            ))
 
     return violations
 
@@ -879,3 +928,343 @@ def detect_step_conflicts(steps: list, repo: Path) -> list[StepConflict]:
             ))
 
     return conflicts
+
+
+# ─── Spec-Anchored L3（第一刀） ────────────────────────────────────────
+#
+# 需求基线：docs/design/spec-anchored-requirements-20261119.md v1.4
+# 本段只实现第一刀（§7）：模式解析、AC 行语法、不可变快照、§3 范围声明。
+# 交付门（finalize_delivery / 逐 AC 证据 / 偏差决议 / 范围 diff）属第二刀，
+# 受 ADR-025 门禁，不在本模块实现。
+
+_SPEC_MODE_ANCHORED = "anchored"
+_SPEC_MODE_OFF = "off"
+
+SNAPSHOT_DIR = "spec_snapshots"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class SpecSnapshotError(Exception):
+    """锚定任务无法建立可信快照（写入失败或同哈希内容冲突）。"""
+
+
+def resolve_spec_mode(
+    cli_mode: Optional[str] = None,
+    front_matter_mode: Optional[str] = None,
+    force: bool = False,
+) -> str:
+    """唯一模式解析函数（REQ-003）：CLI 覆盖规格头；都未指定或 --force 则为 off。
+
+    `spec validate` 与 `run --spec` 必须调用同一函数，避免两处判定漂移。
+    只有返回值恰为 "anchored" 的任务才进入规格门。
+    """
+    if force:
+        return _SPEC_MODE_OFF
+    for raw in (cli_mode, front_matter_mode):
+        value = (raw or "").strip().lower()
+        if value == _SPEC_MODE_ANCHORED:
+            return _SPEC_MODE_ANCHORED
+        if value == _SPEC_MODE_OFF:
+            return _SPEC_MODE_OFF
+    return _SPEC_MODE_OFF
+
+
+# ── AC 行语法（§3.2 / REQ-004） ──────────────────────────────────────
+
+_AC_LINE_RE = re.compile(r"^[-*]\s*\[[ xX]\]\s*AC-(\d+)\s+(.*)$")
+# 绑定只认冒号后的那一段（§3.2）。同时接受半角 `:` 与全角 `：`——仓库既有
+# 模板与 L1 提示均用全角，仅认半角会让按官方模板写出的规格无法锚定。
+_AC_BINDING_RE = re.compile(r"[:：]\s*(?:`([^`]+)`|(human-check))\s*$")
+
+
+def parse_ac_declarations(acceptance_text: str) -> tuple[list[dict], list[SpecViolation]]:
+    """解析 §5 的逐 AC 声明，返回 (declarations, errors)。
+
+    语法（只认冒号后的那一段为绑定）：
+        - [ ] AC-001 <说明>: `<command>`
+        - [ ] AC-001 <说明>: human-check
+
+    确定性规则：
+      - ID 在本规格内唯一；重复、缺失（验收行没有 AC ID）均为 error。
+      - 说明里出现 "human-check" 但行尾无绑定，为 error（AC-006）。
+      - 一条 AC 的命令不会绑定到另一条（逐行独立解析）。
+      - 命令必须通过安全白名单；suite 级命令只给 warning，不代替逐 AC 绑定。
+    """
+    declarations: list[dict] = []
+    errors: list[SpecViolation] = []
+    seen: set[str] = set()
+
+    for raw_line in (acceptance_text or "").splitlines():
+        line = raw_line.rstrip()
+        if not line.lstrip().startswith(("- [", "* [")):
+            continue
+        m = _AC_LINE_RE.match(line.strip())
+        ac_id = ""
+        rest = ""
+        if m:
+            ac_id = f"AC-{int(m.group(1)):03d}"
+            rest = m.group(2)
+        else:
+            # 验收行存在但没有稳定 AC ID —— 无法逐 AC 绑定证明。
+            if "AC-" not in line:
+                errors.append(SpecViolation(
+                    check="ac_grammar",
+                    section="5",
+                    message=f"锚定任务的验收行缺少 AC-<digits> ID：{line.strip()}",
+                    suggestion="改成：- [ ] AC-001 <说明>: `<command>` 或 `human-check`",
+                ))
+                continue
+
+        binding = _AC_BINDING_RE.search(rest)
+        if not binding:
+            if "human-check" in rest:
+                message = f"{ac_id} 的说明中出现 human-check，但行尾没有绑定（不会被当作人工验收）"
+            else:
+                message = f"{ac_id} 缺少绑定（行尾须为 `command` 或 human-check）"
+            errors.append(SpecViolation(
+                check="ac_grammar",
+                section="5",
+                message=message,
+                suggestion="绑定只认冒号后的那一段，且必须位于行尾",
+            ))
+            continue
+
+        if ac_id in seen:
+            errors.append(SpecViolation(
+                check="ac_grammar",
+                section="5",
+                message=f"AC ID 重复：{ac_id}（ID 必须在本规格内唯一）",
+            ))
+            continue
+        seen.add(ac_id)
+
+        command = binding.group(1)
+        if binding.group(2):
+            declarations.append({"ac_id": ac_id, "method": "human-check", "command": None})
+            continue
+
+        command = (command or "").strip()
+        declarations.append({"ac_id": ac_id, "method": "command", "command": command})
+        if not _cmd_matches_whitelist(command):
+            errors.append(SpecViolation(
+                check="ac_grammar",
+                section="5",
+                message=f"{ac_id} 的命令不在安全白名单内：{command}",
+            ))
+        elif classify_verification_scope(command) == "suite":
+            errors.append(SpecViolation(
+                check="ac_grammar",
+                section="5",
+                message=f"{ac_id} 只有 suite 级命令（整仓/整目录），不能代替逐 AC 绑定：{command}",
+                suggestion="补 function/file 级锚定命令，如 `pytest tests/test_x.py::test_case`",
+                severity="warning",
+            ))
+
+    return declarations, errors
+
+
+# ── 不可变快照（§3.3 / REQ-005、REQ-019） ─────────────────────────────
+
+def spec_bytes_hash(data: bytes) -> str:
+    """快照哈希 = 原始字节的 sha256（不做空白规范化、不改行尾）。"""
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical_snapshot_relpath(spec_hash: str) -> str:
+    """按哈希构造权威快照的相对任务目录路径：spec_snapshots/<hash>.md。"""
+    if not isinstance(spec_hash, str) or not _HEX64_RE.match(spec_hash):
+        raise ValueError(f"spec_hash 必须是 64 位小写十六进制: {spec_hash!r}")
+    return f"{SNAPSHOT_DIR}/{spec_hash}.md"
+
+
+def write_spec_snapshot(task_dir: Path, data: bytes) -> tuple[str, str]:
+    """把规格原始字节写入不可变快照，返回 (hash, 规范相对路径)。
+
+    同哈希文件已存在时不得改写：内容一致视为幂等命中；内容不一致说明快照被
+    篡改或发生哈希冲突，抛 SpecSnapshotError 而不是覆盖历史字节。
+    """
+    spec_hash = spec_bytes_hash(data)
+    relpath = canonical_snapshot_relpath(spec_hash)
+    dest = Path(task_dir) / relpath
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        if spec_bytes_hash(dest.read_bytes()) != spec_hash:
+            raise SpecSnapshotError(f"快照已存在但字节不同，拒绝改写: {relpath}")
+        return spec_hash, relpath
+    dest.write_bytes(data)
+    if spec_bytes_hash(dest.read_bytes()) != spec_hash:
+        raise SpecSnapshotError(f"快照读回哈希不一致: {relpath}")
+    return spec_hash, relpath
+
+
+def _has_symlink_component(task_dir: Path, relpath: str) -> bool:
+    """检查相对路径中是否有任一段是符号链接（不跟随、不信任）。"""
+    current = Path(task_dir)
+    for part in relpath.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def load_spec_snapshot(task_dir: Path, meta: dict) -> dict:
+    """按 meta 指针读取权威快照，返回 {"ok", "data", "relpath", "reason"}。
+
+    校验顺序（任一不符即 ok=False，且绝不跟随任意路径/符号链接）：
+      1. meta.spec_hash 是 64 位小写十六进制；
+      2. meta.spec_snapshot 与按哈希构造的规范相对路径逐字相等；
+      3. 路径各段无符号链接；
+      4. 读回字节的哈希等于 meta.spec_hash。
+
+    注意：本函数只提供第一刀的事实读取；是否阻断交付由第二刀的规格门决定。
+    """
+    meta = meta or {}
+    spec_hash = meta.get("spec_hash") or ""
+    pointer = meta.get("spec_snapshot") or ""
+    result: dict[str, Any] = {"ok": False, "data": None, "relpath": "", "reason": ""}
+
+    if not _HEX64_RE.match(spec_hash):
+        result["reason"] = "spec_hash 缺失或不是 64 位小写十六进制"
+        return result
+
+    expected = canonical_snapshot_relpath(spec_hash)
+    result["relpath"] = expected
+    if pointer != expected:
+        result["reason"] = f"spec_snapshot 不是规范相对路径（期望 {expected}）"
+        return result
+
+    task_root = Path(task_dir)
+    if _has_symlink_component(task_root, expected):
+        result["reason"] = "快照路径包含符号链接"
+        return result
+
+    dest = task_root / expected
+    if not dest.is_file():
+        result["reason"] = f"快照文件缺失: {expected}"
+        return result
+
+    data = dest.read_bytes()
+    if spec_bytes_hash(data) != spec_hash:
+        result["reason"] = "快照字节哈希与 meta.spec_hash 不一致"
+        return result
+
+    result.update({"ok": True, "data": data})
+    return result
+
+
+# ── §3 范围声明（§3.9 / REQ-017、REQ-022） ───────────────────────────
+
+_SCOPE_DECL_RE = re.compile(r"^\s*(in-scope|do-not-touch)\s*:\s*(.+?)\s*$", re.MULTILINE)
+_GLOB_CHARS = set("*?[]{}")
+
+
+def _normalize_declared_path(raw: str) -> tuple[Optional[str], Optional[str]]:
+    """校验并规范化一条声明路径。返回 (path, error)。"""
+    # 允许行内注释（`  # 新建`），与本模块其他元数据行一致。
+    raw = re.split(r"\s+#", raw, maxsplit=1)[0]
+    path = raw.strip().strip("`").strip()
+    if not path:
+        return None, "空路径"
+    if path.startswith("/") or path.startswith("~"):
+        return None, f"不接受绝对路径：{path}"
+    if "\\" in path:
+        return None, f"只接受 / 分隔：{path}"
+    if any(ch in _GLOB_CHARS for ch in path):
+        return None, f"不支持 glob：{path}"
+
+    is_dir = path.endswith("/")
+    body = path[:-1] if is_dir else path
+    if not body:
+        return None, "空路径"
+    segments = body.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        return None, f"包含空段 / . / ..：{path}"
+    return (body + "/" if is_dir else body), None
+
+
+def parse_scope_declaration(scope_text: str) -> dict:
+    """解析 §3 的 in-scope / do-not-touch 行声明。
+
+    语法：
+        in-scope: `agent_go/spec.py`
+        in-scope: `tests/`
+        do-not-touch: `docs/adr/`
+
+    返回 {"in_scope": [...], "do_not_touch": [...], "errors": [...]}。
+    同一路径同时出现在两处时不做 error：按 REQ-022，do-not-touch 优先。
+    """
+    in_scope: list[str] = []
+    do_not_touch: list[str] = []
+    errors: list[str] = []
+
+    for kind, raw in _SCOPE_DECL_RE.findall(scope_text or ""):
+        path, error = _normalize_declared_path(raw)
+        if error or path is None:
+            errors.append(error or "空路径")
+            continue
+        target = in_scope if kind == "in-scope" else do_not_touch
+        if path not in target:
+            target.append(path)
+
+    return {"in_scope": in_scope, "do_not_touch": do_not_touch, "errors": errors}
+
+
+def _path_matches(path: str, declared: str) -> bool:
+    """精确文件相等；目录声明按完整路径段前缀匹配（tests/ 不匹配 tests2/a.py）。"""
+    if declared.endswith("/"):
+        return path.startswith(declared)
+    return path == declared
+
+
+def find_scope_violations(
+    paths: list[str],
+    in_scope: list[str],
+    do_not_touch: Optional[list[str]] = None,
+) -> list[str]:
+    """返回落在 §3 之外的变更路径。
+
+    每个路径必须命中至少一条 in-scope，且不得命中任何 do-not-touch；
+    do-not-touch 命中时覆盖 in-scope（REQ-022）。
+    """
+    blocked = do_not_touch or []
+    violations: list[str] = []
+    for path in paths:
+        if any(_path_matches(path, decl) for decl in blocked):
+            violations.append(path)
+            continue
+        if not any(_path_matches(path, decl) for decl in in_scope):
+            violations.append(path)
+    return violations
+
+
+def record_spec_revision(task_dir: Path, meta: dict, data: bytes) -> tuple[str, str]:
+    """记录一次规格修订（ADR-025 §2.7 / REQ-012）。
+
+    - 新原文写入新的 ``spec_snapshots/<new_hash>.md``；旧文件按哈希保留、不覆盖；
+    - 旧哈希追加到 ``meta.spec_revisions[]``（hash / snapshot / superseded_by / at）；
+    - ``meta.spec_hash`` 与 ``meta.spec_snapshot`` 指向新版本；
+    - 旧 ``ac_evidence`` 因哈希不符自动失效（不需要删除）；
+    - ``spec_hash_verified`` 不在此处改写：成功重验后由 finalize 写入。
+    """
+    from datetime import datetime
+
+    old_hash = str(meta.get("spec_hash") or "")
+    old_snapshot = str(meta.get("spec_snapshot") or "")
+    new_hash, new_relpath = write_spec_snapshot(Path(task_dir), data)
+
+    if old_hash and old_hash != new_hash:
+        revisions = meta.get("spec_revisions")
+        if not isinstance(revisions, list):
+            revisions = []
+        if not any(isinstance(r, dict) and r.get("hash") == old_hash for r in revisions):
+            revisions.append({
+                "hash": old_hash,
+                "snapshot": old_snapshot or canonical_snapshot_relpath(old_hash),
+                "superseded_by": new_hash,
+                "at": datetime.now().isoformat(timespec="seconds"),
+            })
+        meta["spec_revisions"] = revisions
+
+    meta["spec_hash"] = new_hash
+    meta["spec_snapshot"] = new_relpath
+    return new_hash, new_relpath

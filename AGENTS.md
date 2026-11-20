@@ -9,10 +9,11 @@ Guidance for AI coding agents working in this repository. This file keeps only c
 | `docs/design/runtime-design-decisions.md` | Key design decisions, full text (worktree/routing/cost/sandbox/humility layer) |
 | `docs/design/code-review-checklist.md` | Code review checklist with examples (loop truncation etc.) |
 | `docs/design/config-schema.md` | Config field reference (`~/.agent_go/config.json`) |
+| `docs/design/operator-surfaces.md` | 人工/Agent 操作面：Web 操作台、MCP 7 工具、CLI 与三个人工门 |
 
 ## Project Overview
 
-agent_go is a modular Python CLI tool (91 modules, ~46,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
+agent_go is a modular Python CLI tool (93 modules, ~46,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
 
 ## Tech Stack & Build
 
@@ -137,7 +138,7 @@ Full checklist with examples: `docs/design/code-review-checklist.md`.
 ## File Organization
 
 ```
-agent_go/           # 91 Python modules (~46,000 lines); catalog: docs/design/module-catalog.md
+agent_go/           # 93 Python modules (~46,000 lines); catalog: docs/design/module-catalog.md
 tests/              # 116 test files, 3225 tests; fixtures in conftest.py
 eval_suite/         # eval bench suite: golden_tasks/ m3_tasks/ phaseD_tasks/ fixtures/ baselines/, results_*.jsonl
 docs/design/        # Design docs + reference docs split out of AGENTS.md (see top table); adr/ for ADRs

@@ -102,6 +102,13 @@ ERROR_TEMPLATES: dict[str, dict[str, Any]] = {
             "params": {"task_id": "{task_id}"},
         },
     },
+    "AGENT_GO_SPEC_INVALID": {
+        "message": "Task Spec 文件不存在或不可读",
+        "retryable": False,
+        "fix": {
+            "description": "传入存在的 Task Spec 路径，或省略 spec_path 参数按普通任务执行",
+        },
+    },
     "AGENT_GO_CLI_ERROR": {
         "message": "agent_go CLI 执行失败",
         "retryable": True,
@@ -135,6 +142,8 @@ TOOLS = [
             "properties": {
                 "repo": {"type": "string", "description": "目标仓库绝对路径。必须在 server 配置的 repo allowlist 内"},
                 "task": {"type": "string", "description": "自然语言任务描述"},
+                "spec_path": {"type": "string",
+                              "description": "Task Spec 文件路径（可选）。传入后等同 --spec：L1 准入 + Spec-Anchored 证据链"},
                 "docs": {"type": "array", "items": {"type": "string"}},
                 "skills": {"type": "array", "items": {"type": "string"}},
                 "agent_type": {"type": "string", "enum": ["developer", "architect", "reviewer", "tester"]},
@@ -858,6 +867,12 @@ class MCPServer:
         # spec-to-test（ADR-012）：启用验收管线 / 停在 Plan 确认门等人工人审
         if args.get("accept_tests"):
             cmd.append("--accept-tests")
+        spec_path = str(args.get("spec_path") or "").strip()
+        if spec_path:
+            if not Path(spec_path).is_file():
+                raise MCPError("AGENT_GO_SPEC_INVALID", f"Task Spec 不存在: {spec_path}",
+                               retryable=False, fix=_error_template("AGENT_GO_SPEC_INVALID")["fix"])
+            cmd += ["--spec", spec_path]
         if str(args.get("confirm_mode") or "auto") == "web":
             cmd += ["--confirm-mode", "web"]
 

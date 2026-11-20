@@ -1,7 +1,7 @@
 # agent_go Roadmap：可靠地产出可合并交付物
 
-> 版本：v4.7
-> 更新日期：2026-10-26（新增阶段十六「企业组织面与工作流对接」：ENT-1–6 全部 `proposed`，不改现有主链路；依据＝企业落地审计与竞品调研 2026-10-26。同日二次补充：WorkBuddy 品类调研——ENT-4 扩事件触发器/IM 审批通道/连接器目录、新增 ENT-7 场景包产品化并与 U6 合流、ENT-5 增 wiki MCP 底座。上一版本 2026-10-15 新增阶段十五）
+> 版本：v4.9
+> 更新日期：2026-11-20（Spec-Anchored 需求升级 v1.4；第一刀输入契约落地；ADR-025 已起草为 Proposed；第二刀仍受 ADR 前置约束）
 > 当前阶段：M0-M4、M4.5（模型池化，hard 94.4%）已 `accepted`；本地模型管理 P0（只读管理面）已落地（2026-10-05）；阶段八（诊断数据面）、谦逊层 H1-H4、Web 操作台全功能、决策辅助 M6.1-M6.5、看板编排 W1-W4 已交付；阶段 C C1/C2/C3 + C4 KnowledgeStore A/B smoke 与葬礼回写链路已落地；bench 交付闭环基线 `delivery-20260820`（ADR=0.7045）已建立；阶段十三「多 Backend 架构」已 `accepted（有条件）`（B1-B8 全部落地，Go 套餐评估待额度重置）；**阶段十五「Worker 选型与有界无人值守」`proposed`（2026-10-15，U1–U6；U1 锦标赛基建已落地）**；**阶段十六「企业组织面与工作流对接」`proposed`（2026-10-26，ENT-1–7）**
 > 产品主线：用户输入一次开发任务，agent_go 最终交付一个可审查、可合并的 PR。
 > 北极星目标：**全自主交付（渐进自治）**——把人工介入从每个环节降到只剩「例外点」，而非追求人类完全不参与。
@@ -63,12 +63,12 @@ SDD 能力按产品关键路径分三层建设，不把所有治理能力一次�
 
 | 能力 | 当前基础 | 固定落地阶段 | 验收证据 |
 |---|---|---|---|
-| 规范可追踪 | Task Spec、Plan、Subtask、Verification 已有 | M1.4 基础追踪；M3 真实验证；后置持久化/L2 | requirement/acceptance criterion 到 Plan、测试和 PR 的追踪矩阵 |
+| 规范可追踪 | Task Spec、Plan、Subtask、Verification 与追踪矩阵已有 | M1.4/M3 历史基线已完成；逐 AC 版本绑定与交付门见 L3 Spec-Anchored | requirement/acceptance criterion 到 Plan、测试和 PR 的追踪矩阵 |
 | 架构可审查 | 架构文档、architect agent、合规字段已有 | M1.4 基础架构审查；M3 验证价值 | Architecture Decision、Review decision、architecture compliance report |
 | 交付可验证 | Accepted Delivery 判定已有 | M1.1-M1.3 | delivery branch、commit 汇总、PR head/base、mergeability |
 | 偏差可反馈 | failure class、retry、review、recover 已有 | M2.1-M2.4；M3 评估 | spec/architecture deviation、failure pattern、effective strategy、人工介入时间 |
 
-M1.4 只建设最小可追踪和可审查闭环，不建设完整 KnowledgeStore、活文档或自动架构决策；这些能力必须经过 M3 真实任务验证后再决定。
+M1.4/M3 的最小追踪、架构字段和真实任务验证属于历史基线，不代表逐 AC 规格锚定门已实现。Spec-Anchored 只对显式 opt-in 任务追加判定，不把 Spec 变成所有任务的强制入口。
 
 Bench 在进入正式 decision baseline 前，遵循 [ADR-009 Bench 收敛决策](design/adr/ADR-009-bench-convergence.md) 和 [Bench 收敛计划](archive/design/bench-convergence-plan.md)：先完成数据/状态清理、Plan/Verifier 收敛和 Golden Tasks，再扩大任务矩阵。
 
@@ -802,6 +802,59 @@ U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工
 
 **边界**：不承诺组织级（500+ 工程师）铺开与无人值守 merge；不新建 agent 专用知识库（一源两视图）；问责面基础设施化、不做进 agent。与阶段十五合流点：**U5（Jev 决策门）＝问责层的 agent 侧接口；U6（L2 白名单）＝额度表+例外点的最小组织验证、首个可售场景包**——ENT 组为其提供组织面前提。**架构视图**：[architecture.md §S10 三平面与角色-知识同址架构](architecture.md)（2026-10-26 review——ENT/U 组在三平面上的投影与四条架构红线）。
 
+## 7.18 L2→L3 Spec-Anchored（designed；第一刀已实现，交付门未实现）
+
+**目标**：只对显式 `spec_mode=anchored` 的任务，在原 Accepted Delivery 判定上追加规格门；无 Spec / 非锚定任务保持现有交付语义。近期不做 Spec-as-Source。
+
+**需求基线**：[Spec-Anchored 需求规格 v1.4](design/spec-anchored-requirements-20261119.md)（2026-11-20；在冻结的 v1.3 上补充四项契约澄清）。第一刀只固化输入契约；文档冻结不等于交付门已实现，也不等于第二刀已获放行。
+
+**ADR 门禁**：第二刀前置为 **ADR-025「Spec-Anchored 交付门与证据 / 范围契约」**，已于 2026-11-20 **Accepted**（[ADR-025](design/adr/ADR-025-spec-anchored-delivery-gate.md)）；前置已满足，第二刀按附录 A 的泳道与波次实现。ADR-023 是 effects / observe / stage 决策，与此交付门无关。
+
+| 切片 | 范围 | 状态 / 前置 |
+|---|---|---|
+| 1. 模式、AC 语法、不可变快照、范围声明 | 唯一 `resolve_spec_mode`；锚定模式 AC 行门；按原始字节哈希的不可变快照、`meta.spec_snapshot` 规范路径校验；`in-scope` / `do-not-touch` L1 声明语法和路径段匹配；无 Spec 回归测试 | ✅ 已实现（2026-11-20，`spec.py` + CLI + 4 个单测文件；全量 4083 绿）；不改变交付状态 |
+| 2. 合取门与事实生产者 | `finalize_delivery` 收口全部 writer；持久化 `delivery_evidence`（route、PR head/base SHA、merge kind/commit/target tip/first+second parent）；冻结 `delivery_commit` 并核验交付关系；验证循环产生带结果 ID/HEAD 的逐 AC 证据；人工检查命令；偏差决议事件；交付前范围 diff | ✅ 已实现（2026-11-20）：L1 事实/门、L2 写入口收口（`finalize_delivery` + recover）、L3 验证证据、L4 范围 diff / 交付身份、L5 `spec check` / `deviation resolve`；全量 4149 绿 |
+| 3. 修订、PR 身份与真实任务验收 | 按哈希保存旧正文（`spec revise`）；新哈希重验；PR 正文 `Spec`/`Spec-Hash`；AC-017 脱敏证据模板 | ✅ 已实现（2026-11-20）：REQ-012/013 有单测；AC-017 仍需一条真实锚定任务记录（模板见 `docs/evidence/spec-anchored/README.md`） |
+
+**范围 diff 契约**：任务级始终比较 dirty-baseline 处理完成后记录的 `meta.base_commit` 与冻结的任务侧 `meta.delivery_commit`，不比较 `explicit_merge_commit` 的整棵树。`meta.delivery_evidence` 持久化 route、delivery SHA、PR head/base SHA，或 `merge.{kind,explicit_merge_commit,target_branch,target_tip_sha,first_parent_sha,second_parent_sha}`；recover 按该记录和 Git commit 对象校验。显式 merge 必须验证第二父提交等于 `delivery_commit`（fast-forward 时 merge SHA 等于 delivery SHA，target tip 是其祖先）；因此 target 在任务期间前进的第一父提交不会混入范围 diff。分支已删除或移动时，只有记录与对象仍可验证才能复算；否则 fail-closed。该替代只适用于范围复算，原 Accepted Delivery 对 delivery branch 的条件仍独立生效。目录范围按路径段匹配；每个变更路径须命中至少一条 in-scope 且不命中 do-not-touch。rename 按旧路径删除 + 新路径新增检查。`meta.spec_snapshot` 必须等于按哈希构造的规范相对路径，路径不符或符号链接不能通过事实加载。细节以需求规格 §3.3、§3.9 为准。
+
+**切片计划与编排**：三刀各自的开工契约已就位——[slice-1](tasks/task-spec-anchored-slice-1.md)（已实现）、[slice-2](tasks/task-spec-anchored-slice-2.md)、[slice-3](tasks/task-spec-anchored-slice-3.md)；并行泳道、接口冻结与波次见 [ADR-025 附录 A](design/adr/ADR-025-spec-anchored-delivery-gate.md)。第二刀在 ADR Accepted 前不得动代码。
+
+**验收与度量**：自动化 AC 全绿后，须用真实锚定任务完成 AC-017；原始工件留在用户任务目录，脱敏摘要提交到 `docs/evidence/spec-anchored/`。ADR-025 必须规定 `accepted_delivery` 按 `spec_mode` 分层报告并单列锚定任务成功率；不得把两种严格度混成同一趋势。实现与真实任务验收完成前，对外仍只称 Spec-First。
+
+## 7.19 需求入口：Spec 质量保障与多任务依赖编排（proposed，2026-11-20）
+
+**目标**：补齐「产品需求进入系统」这一段，使「一段需求 → 拆解 → 多任务按序交付」可用且
+可信。不扩大执行能力，只修入口的质量与顺序。
+
+**依据**：登记前对入口链路做过实测核对（[规格 §0](design/requirement-intake-requirements-20261120.md)）：
+① 拆解产物默认过不了 L1（章节长度 9/6/19 字符 vs 门槛 20/15/30），而 `run --spec` 遇 L1 error
+即退出，`--auto-create` 的卡片只能降级为按描述派发；② 卡片无 `depends_on` 字段，`batch`
+按创建顺序串行且失败即停，跨卡顺序全靠人排；③ `batch_runner` 与 `task_runner` 都曾丢弃
+`spec_path`（`task_runner` 已于 2026-11-20 修复）。
+
+**需求全文**：[需求入口能力规格 v0.1](design/requirement-intake-requirements-20261120.md)
+（CAP-RI-1~8 / RI-REQ-001~017 / AC-RI-001~020 / 五刀拆分）。
+
+| # | 事项 | 状态 | 说明 |
+|---|---|---|---|
+| F-REQ-1 | Spec 生成质量保障 | `proposed` | 生成时注入仓库文件清单/测试布局/L1 门槛原文/canonical 章节名（不注入文件内容，避免 N5 类供给反噬）；生成后 `validate_spec_l1` + 有界修复 1 次（禁删验收/范围/AC）；四级 `spec_status` |
+| F-REQ-2 | 建卡与派发闸门 | `proposed` | 仅 pass/warn 自动建卡，fail 进 `needs_human[]`（CLI 非 0）；派发前用当前文件重算 L1，不吃旧结论 |
+| F-REQ-3 | 卡片依赖声明 | `proposed` | `depends_on: [card_id]`，写入校验存在性/自依赖/环；旧卡片缺失即空，不回填 |
+| F-REQ-4 | 依赖编排与级联阻断 | `proposed` | 新 `kanban orchestrate`：拓扑波次 + 依赖满足只看上游 `accepted_delivery`（不看 stage）+ 上游失败下游不启动；`--require verified` 显式放宽；成环整批拒绝 |
+| F-REQ-5 | 串行安全基线 | `proposed` | 同一 repo 严格串行（`base_commit` 取启动 HEAD，并行会冲突/丢更新）；跨 repo 才并行，默认仍串行 |
+| F-REQ-6 | `batch` 缺陷修正 | `proposed` | `--spec` 传递已于 2026-11-20 修复（需补回归锁住）；本项仅剩 `BatchItem.as_dict()` 补 `spec_path`；`batch` 的失败即停与 `--keep-going` 语义不变 |
+
+**ADR 前置**：卡片数据契约变更（`depends_on` / `spec_status` 落盘）+「依赖满足以
+`accepted_delivery` 为判据」属数据契约与边界决策，开工前须新开 **ADR-026**（编号已预留），
+写明字段语义与失效、旧数据兼容、与 ADR-007/`kanban batch` 的关系、回滚路径。
+
+**明确不做**：PRD → 多层 epic → 任务树的自动分解；Spec-as-Source；跨任务工作区共享或
+cherry-pick 产物传递（与 ADR-001/ADR-002 冲突）。
+
+**度量**：拆解成功率（pass/fail 占比）、修复触发率与生效率、编排阻断率单列统计；不与
+Accepted Delivery 混比（口径同 ADR-025 §2.8）。
+
 ## 8. 扩展能力决策门
 
 以下能力暂不排入固定实施日期，只在 M3 完成后按实验结果决定。
@@ -837,7 +890,7 @@ M2 产生的 `failure_pattern`、`effective_strategy` 和 `no_progress` 只是�
 
 ### Spec 闭环
 
-M1.4 先提供最小 requirement/acceptance criterion 追踪和架构审查；M3 再通过 5 个以上真实任务观察填写成本、Plan 编辑次数、追踪完整率和交付成功率，决定是否建设 Spec 持久化、双向同步和 L2 语义审查。
+Spec 闭环的历史弱正 ROI 基线见阶段 B；L2→L3 的需求、切片、ADR 门禁和度量口径统一见 §7.18，避免维护第二份实施计划。
 
 ### Reviewer 灰度
 
@@ -940,6 +993,7 @@ M0 产品契约与指标冻结  ✅ accepted
   -> M4 goal 回溯       ✅ accepted（2026-08-20，compute_goal_adherence）
   -> M5 问题跟踪        ✅ implemented；Issue 联动（原 M6）deferred
   -> 阶段 B spec 闭环   ✅ 冒烟弱正 ROI，留轻量
+  -> L2→L3 Spec-Anchored 设计已冻结（v1.4）；ADR-025 待起草/Accepted，第二刀受其门禁
   -> 阶段 C 智能闭环    C1/C2/C3 ✅ + C4 KnowledgeStore A/B smoke ✅（葬礼回写链路已闭环）
   -> 阶段 D 自治决策    → 信任指标放行门达标 + B1 决策后
   -> 阶段 E Spec-as-Source  仅试点

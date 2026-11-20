@@ -12,11 +12,12 @@
 | [architecture.md](architecture.md) | 核心架构、关键设计决策、数据流 | 架构变更时 |
 | [prd.md](prd.md) | 产品定位、功能优先级、NFR KPI | 方向变更时 |
 | [spec.md](spec.md) | 所有模块的接口速查（浓缩版） | 公共接口变更时 |
-| [design/functional-architecture.md](design/functional-architecture.md) | 功能阶段、角色边界、状态和回退流程 | 流程变更时 |
+| [design/functional-architecture.md](design/functional-architecture.md) | 功能主链、记忆/资产供给、决策分层、状态和回退 | 流程或上下文供给边界变更时 |
 | [design/module-catalog.md](design/module-catalog.md) | As-Built 模块职责与代码入口（37 模块完整目录） | 模块变更时 |
 | [design/config-schema.md](design/config-schema.md) | 配置 Schema 参考文档（20 个配置块完整字段表） | 配置变更时 |
 | [design/result-schema.md](design/result-schema.md) | result.json 完整字段定义和 Synthetic 变体 | result 结构变更时 |
 | [design/runbook.md](design/runbook.md) | 运维与故障排查操作手册（恢复流程/日志/成本/worktree 清理） | 运维流程变更时 |
+| [design/operator-surfaces.md](design/operator-surfaces.md) | 人工与 Agent 操作面：Web 操作台 / MCP 服务面 / CLI 的分工、角色与人工门 | 操作面或角色权限变更时 |
 | [design/adr/](design/adr/) | 系统级技术决策记录 | 关键设计决策时 |
 
 ## 其他

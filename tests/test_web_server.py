@@ -660,6 +660,13 @@ class TestSpaJsSyntax:
         assert "deleteKanbanCard" in ws._SPA_HTML
         assert "moveKanbanCardBy" in ws._SPA_HTML
 
+    def test_kanban_decompose_ui_present(self):
+        """看板「拆解需求」入口与表单已注入 SPA（防回归）。"""
+        import agent_go.web_server as ws
+        assert "kanbanDecomposeBtn" in ws._SPA_HTML
+        assert "kanbanDecomposeFormHtml" in ws._SPA_HTML
+        assert "/api/kanban/decompose" in ws._SPA_HTML
+
 
 # ═══════════════════════════════════════════════════════════════
 # 谦逊层（#51）：api_task 透传 blind_spots / uncovered_perspectives / layer_attribution

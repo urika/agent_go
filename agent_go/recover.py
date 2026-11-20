@@ -12,6 +12,7 @@
 - 后续可用 `agent_go resume <task-id>` 重新跑未完成的 subtask
 """
 import json
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -19,6 +20,8 @@ from typing import Any, Optional
 from datetime import datetime
 
 from .config import AGENT_GO_DIR
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["recover_task", "scan_subtask_state", "reset_orphan_changes"]
 
@@ -294,7 +297,11 @@ def recover_task(
         # 保留已有交付状态（ACCEPTED_DELIVERY / DELIVERY_FAILED），否则 DELIVERY_READY。
         # 避免把已交付任务降级为 EXECUTING（resume 会误重跑）。
         _prev = meta.get("status")
-        if _prev in ("ACCEPTED_DELIVERY", "DELIVERY_FAILED"):
+        if str(meta.get("spec_mode") or "off") == "anchored":
+            # ADR-025 §2.12：锚定任务 recover 必须重算，不得保留旧成功或因
+            # pr_url / merge commit 升为成功；最终状态由 finalize_delivery 决定。
+            overall_status = "DELIVERY_READY"
+        elif _prev in ("ACCEPTED_DELIVERY", "DELIVERY_FAILED"):
             overall_status = _prev
         elif meta.get("pr_url") or meta.get("explicit_merge_commit"):
             overall_status = "ACCEPTED_DELIVERY"
@@ -323,6 +330,14 @@ def recover_task(
                 "ACCEPTED_DELIVERY": "completed",
             }.get(overall_status, overall_status)
         meta["recovered_at"] = datetime.now().isoformat()
+        if str(meta.get("spec_mode") or "off") == "anchored":
+            try:
+                from .delivery import finalize_delivery
+                finalize_delivery(meta, meta.get("repo") or "", task_dir=task_dir)
+                overall_status = str(meta.get("status") or overall_status)
+            except Exception as _fe:  # noqa: BLE001 - 重算失败按未交付处理
+                logger.warning(f"[spec_anchor] recover 重算失败: {_fe}")
+                overall_status = "DELIVERY_FAILED"
         _save_meta_atomic(meta, task_dir)
         meta_updated = True
 

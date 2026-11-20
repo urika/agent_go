@@ -124,3 +124,46 @@ def test_run_batch_flow_failure_does_not_rollback(kanban_board, monkeypatch):
     monkeypatch.setattr(batch_runner.kanban, "dispatch_card", boom)
     result = run_batch(select_cards(limit=1), dry_run=False)
     assert result.succeeded == 1 and result.failed == 0          # 流转失败不回滚任务
+
+
+def test_run_batch_passes_card_spec(kanban_board, monkeypatch, tmp_path):
+    """卡片 spec_path 必须传给执行链（与 Web dispatch 对齐）。"""
+    from agent_go.batch_runner import BatchItem
+
+    spec = tmp_path / "task.md"
+    spec.write_text("spec_mode: off\n", encoding="utf-8")
+    seen = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"task_id": "task-spec"}) + "\n", "")
+
+    monkeypatch.setattr(batch_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(batch_runner, "_task_status", lambda tid: "DELIVERY_READY")
+    monkeypatch.setattr(batch_runner.kanban, "dispatch_card", lambda *a, **k: None)
+
+    item = BatchItem(card_id="c-1", title="t", repo=str(tmp_path), task="x",
+                     spec_path=str(spec))
+    run_batch([item], dry_run=False)
+    idx = seen[0].index("--spec")
+    assert seen[0][idx + 1] == str(spec)
+
+
+def test_run_batch_skips_missing_spec(kanban_board, monkeypatch, tmp_path):
+    """spec_path 不存在时不传 --spec（不阻断任务）。"""
+    from agent_go.batch_runner import BatchItem
+
+    seen = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"task_id": "task-nospec"}) + "\n", "")
+
+    monkeypatch.setattr(batch_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(batch_runner, "_task_status", lambda tid: "DELIVERY_READY")
+    monkeypatch.setattr(batch_runner.kanban, "dispatch_card", lambda *a, **k: None)
+
+    item = BatchItem(card_id="c-1", title="t", repo=str(tmp_path), task="x",
+                     spec_path=str(tmp_path / "missing.md"))
+    run_batch([item], dry_run=False)
+    assert "--spec" not in seen[0]

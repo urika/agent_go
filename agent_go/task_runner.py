@@ -121,11 +121,15 @@ class TaskRunner:
                   goal: Optional[bool] = None, confirm_mode: str = "auto",
                   wait_for_id: bool = True,
                   on_task_id: Optional[Callable[[str], None]] = None,
-                  on_exit: Optional[Callable[[str, int], None]] = None) -> str:
+                  on_exit: Optional[Callable[[str, int], None]] = None,
+                  spec_path: str = "") -> str:
         """启动新任务（agent_go --json run ... --yes）。
 
         confirm_mode：auto（默认，--yes 跳过计划确认）；
                       web（R5b，--confirm-mode web，Plan/子任务确认走 web 文件协议）。
+        spec_path：看板卡片关联的 Task Spec。非空且文件存在时传 `--spec`，
+                   使结构化需求真正进入 Plan 生成与 L1 准入；空/不存在则不传
+                   （保持原行为，不因卡片字段缺失而失败）。
         wait_for_id：True（默认）阻塞等待 task_id 首事件后返回；
                      False（W2.1 异步）立即返回，task_id 由后台线程解析后经 on_task_id 回调
                      注册句柄（dispatch 场景：立即响应 HTTP，不阻塞等本地模型 plan 生成）。
@@ -135,6 +139,11 @@ class TaskRunner:
         argv = [sys.executable, "-m", "agent_go", "--json", "run", repo, task,
                 "--parallel", str(max(1, min(8, int(parallel)))),
                 "--yes"]
+        _spec = (spec_path or "").strip()
+        if _spec and os.path.isfile(_spec):
+            argv += ["--spec", _spec]
+        elif _spec:
+            logger.warning("[runner] 卡片 spec_path 不存在（不传 --spec）: %s", _spec)
         if confirm_mode == "web":
             argv += ["--confirm-mode", "web"]
         if goal is True:

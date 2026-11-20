@@ -227,7 +227,7 @@ class TestCreateMove:
 class TestDispatch:
     def test_dispatch_ok(self, ops_server, ops_env, monkeypatch):
         monkeypatch.setattr(ws.task_runner, "start_run",
-                            lambda repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None: (on_task_id(TID) if on_task_id else None) or TID)
+                            lambda repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None, spec_path="": (on_task_id(TID) if on_task_id else None) or TID)
         card = _create_card(ops_server, type="implementation", repo="/tmp",
                             description="实现详情")
         code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch",
@@ -250,6 +250,69 @@ class TestDispatch:
         code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
         assert code == 422
         assert "派发" in d["error"]
+
+    def test_dispatch_passes_usable_spec(self, ops_server, ops_env, tmp_path, monkeypatch):
+        """卡片 spec_path 通过 L1 时必须进入 run --spec（否则结构化需求形同虚设）。"""
+        spec = tmp_path / "card-spec.md"
+        spec.write_text(
+            "# Task Spec: 导出模块\n\n"
+            "## 1. 目标（做什么）\n实现订单导出的完整功能，覆盖分页与筛选参数。\n\n"
+            "## 2. 动机（为什么）\n运营需要按条件导出订单数据用于对账。\n\n"
+            "## 3. 范围（动哪里，不动哪里）\n只改 agent_go/export.py 与对应测试文件，不动数据库表结构。\n\n"
+            "## 5. 验收标准（怎么算做完）\n"
+            "- [ ] AC-001 导出可用：`pytest tests/test_export.py::test_export`\n",
+            encoding="utf-8",
+        )
+        captured = {}
+
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto",
+                     wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
+            captured["spec_path"] = spec_path
+            return (on_task_id(TID) if on_task_id else None) or TID
+
+        monkeypatch.setattr(ws.task_runner, "start_run", fake_run)
+        card = _create_card(ops_server, type="implementation", repo="/tmp",
+                            spec_path=str(spec))
+        code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
+        assert code == 200, d
+        assert captured["spec_path"] == str(spec)
+
+    def test_dispatch_drops_spec_failing_l1(self, ops_server, ops_env, tmp_path, monkeypatch):
+        """Spec 未过 L1 时按描述派发（不把必然失败的子进程派出去），并留告警。"""
+        spec = tmp_path / "thin-spec.md"
+        spec.write_text(
+            "# Task Spec: 空壳\n\n## 1. 目标（做什么）\n导出。\n",
+            encoding="utf-8",
+        )
+        captured = {}
+
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto",
+                     wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
+            captured["spec_path"] = spec_path
+            return (on_task_id(TID) if on_task_id else None) or TID
+
+        monkeypatch.setattr(ws.task_runner, "start_run", fake_run)
+        card = _create_card(ops_server, type="implementation", repo="/tmp",
+                            spec_path=str(spec))
+        code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
+        assert code == 200, d
+        assert captured["spec_path"] == ""
+
+    def test_dispatch_missing_spec_file_falls_back(self, ops_server, ops_env, monkeypatch):
+        """卡片 spec_path 指向不存在的文件 → 不传 --spec（保持旧行为，不阻断派发）。"""
+        captured = {}
+
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto",
+                     wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
+            captured["spec_path"] = spec_path
+            return (on_task_id(TID) if on_task_id else None) or TID
+
+        monkeypatch.setattr(ws.task_runner, "start_run", fake_run)
+        card = _create_card(ops_server, type="implementation", repo="/tmp",
+                            spec_path="/no/such/spec-xyz.md")
+        code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
+        assert code == 200, d
+        assert captured["spec_path"] == ""
 
     def test_dispatch_repo_missing_422(self, ops_server, monkeypatch):
         card = _create_card(ops_server, type="implementation", repo="/tmp")
@@ -286,7 +349,7 @@ class TestDispatch:
         kb.link_task(card["id"], TID)
         TID2 = "task-20260816-100000-222-cccc"
         monkeypatch.setattr(ws.task_runner, "start_run",
-                            lambda repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None: (on_task_id(TID2) if on_task_id else None) or TID2)
+                            lambda repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None, spec_path="": (on_task_id(TID2) if on_task_id else None) or TID2)
         code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
         assert code == 200
         assert d["status"] == "starting"
@@ -304,7 +367,7 @@ class TestDispatch:
                             lambda event, context, config: notified.append((event, context.get("task_id"))))
         # mock start_run：捕获 on_exit 回调，模拟任务完成后触发
         captured = {}
-        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None):
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
             captured["on_task_id"] = on_task_id
             captured["on_exit"] = on_exit
             return "task-20260816-100000-999-dddd"
@@ -493,7 +556,7 @@ class TestW3BlockedNotification:
         monkeypatch.setattr("agent_go.notify.notify_event",
                             lambda event, context, config: notified.append((event, context)))
         captured = {}
-        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None):
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto", wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
             captured["on_task_id"] = on_task_id
             captured["on_exit"] = on_exit
             return "task-20260820-100000-999-w3f"

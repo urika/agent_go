@@ -1536,6 +1536,8 @@ let kanbanEditing = null;       // 正在编辑的卡片 id
 let kanbanNewCardStage = null;  // 正在新建卡片的列
 let kanbanShowArchived = false; // 归档视图开关（含已归档卡片，可取消归档）
 let kanbanSelected = null;      // 键盘操作选中的卡片 id
+let kanbanDecomposeOpen = false;  // 需求拆解表单开关
+let kanbanDecomposeMsg = '';      // 拆解结果/错误提示
 
 async function loadKanban() {
   try {
@@ -1563,9 +1565,11 @@ function renderKanban() {
     '<input type="text" id="kanbanRepoFilter" placeholder="🔍 按 repo 筛选…" value="'+esc(kanbanRepoFilter)+'">'+
     '<button class="btn '+(kanbanShowArchived?'primary':'')+'" id="kanbanArchToggle" title="显示/隐藏已归档卡片">🗂 '+
     (kanbanShowArchived?'已归档（含）':'已归档')+'</button>'+
+    '<button class="btn '+(kanbanDecomposeOpen?'primary':'')+'" id="kanbanDecomposeBtn" title="复杂需求 → 功能单元 → Task Spec（可选建卡）">🧩 拆解需求</button>'+
     '<span class="dim">共 '+(d.total||0)+' 张卡片'+(filter?'（已筛选）':'')+'</span>'+
     '<span class="dim" style="margin-left:auto;font-size:11px;color:var(--dim)" title="选中卡片后可用：↑/↓ 或 j/k 移动选中 · Enter/e 编辑 · Space 展开/收起 · ←/→ 或 [/] 流转 · ⌘⌫/Delete 删除 · A 归档 · U 取消归档 · D 派发 · Esc 取消选中">'+
     '⌨ 单击选中卡片后可用键盘（双击编辑 · ⌘⌫ 删除）</span></div>';
+  if (kanbanDecomposeOpen) html += kanbanDecomposeFormHtml();
   // W4.1 分类器自学习：分类准确率面板（auto/manual/pending 完成率）
   const stats = d._stats;
   if (stats && stats.by_automation) {
@@ -1719,6 +1723,21 @@ function kanbanFormHtml(mode, c) {
   return html;
 }
 
+function kanbanDecomposeFormHtml() {
+  const stages = (kanbanData || {}).stages || [];
+  const opts = stages.map(s => '<option value="'+esc(s.key)+'"'+(s.key === 'brainstorm' ? ' selected' : '')+'>'+esc(s.label)+'</option>').join('');
+  return '<div class="kanban-form" id="kanbanDecomposeForm">'+
+    '<textarea class="kd-req" rows="4" placeholder="复杂需求原文（会拆解为 3-8 个可独立交付的功能单元）"></textarea>'+
+    '<input type="text" class="kd-repo" placeholder="repo 路径（勾选建卡时必填）" value="'+esc(kanbanRepoFilter||'')+'">'+
+    '<div style="display:flex;gap:10px;align-items:center;font-size:12px">'+
+      '<span>建卡列 <select class="kd-stage">'+opts+'</select></span>'+
+      '<label><input type="checkbox" class="kd-auto"> 同时建卡（带 spec_path）</label></div>'+
+    '<div style="display:flex;gap:8px;align-items:center">'+
+      '<button class="btn primary kd-run">开始拆解</button>'+
+      '<button class="btn kd-cancel">取消</button>'+
+      '<span class="op-msg kd-msg">'+esc(kanbanDecomposeMsg)+'</span></div></div>';
+}
+
 function bindKanbanEvents() {
   const main = document.getElementById('mainView');
   // repo 筛选（客户端过滤）
@@ -1734,6 +1753,42 @@ function bindKanbanEvents() {
       kanbanShowArchived = !kanbanShowArchived;
       kanbanExpanded = null;
       loadKanban();
+    };
+  }
+  // 需求拆解（复杂需求 → 功能单元 → Task Spec）
+  const decBtn = document.getElementById('kanbanDecomposeBtn');
+  if (decBtn) {
+    decBtn.onclick = () => {
+      kanbanDecomposeOpen = !kanbanDecomposeOpen;
+      kanbanDecomposeMsg = '';
+      renderKanban();
+    };
+  }
+  const decForm = document.getElementById('kanbanDecomposeForm');
+  if (decForm) {
+    const msg = decForm.querySelector('.kd-msg');
+    decForm.querySelector('.kd-cancel').onclick = () => {
+      kanbanDecomposeOpen = false; kanbanDecomposeMsg = ''; renderKanban();
+    };
+    decForm.querySelector('.kd-run').onclick = async () => {
+      const requirement = decForm.querySelector('.kd-req').value.trim();
+      if (!requirement) { msg.textContent = '请填写需求原文'; return; }
+      msg.textContent = '拆解中（LLM 可能需数十秒）…';
+      try {
+        const d = await postJSON('/api/kanban/decompose', {
+          requirement: requirement,
+          repo: decForm.querySelector('.kd-repo').value.trim(),
+          stage: decForm.querySelector('.kd-stage').value,
+          auto_create: decForm.querySelector('.kd-auto').checked,
+        });
+        kanbanDecomposeMsg = '✅ 拆解出 ' + ((d.units||[]).length) + ' 个单元，生成 ' +
+          ((d.specs||[]).length) + ' 份 Spec' +
+          (((d.cards||[]).length) ? '，建卡 ' + (d.cards||[]).length + ' 张' : '');
+        kanbanDecomposeOpen = false;
+        await loadKanban();
+      } catch (e) {
+        msg.textContent = '❌ ' + (e && e.message ? e.message : e);
+      }
     };
   }
   // 列头新建按钮（内联表单开关）

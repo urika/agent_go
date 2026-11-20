@@ -555,6 +555,21 @@ def _harvest_and_store(task_dir, sub_id: str, backend_ctx, result, sandbox_type:
         logger.warning(f"[trajectory] {sub_id} attempt-{attempt} 轨迹采集/落盘失败（忽略，不影响任务）: {exc}")
 
 
+def _git_head_sha(worktree: Path) -> Optional[str]:
+    """读取执行当时的 HEAD（ADR-025 §2.5：不得事后从交付集合挑 commit）。"""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(worktree),
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            return sha or None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return None
+
+
 def _run_verification_cmd(vcmd: str, worktree: Path, attempt: int, env: dict, logger: logging.Logger,
                           task_id: str = "", sub_id: str = "") -> dict:
     """执行单条验证命令，返回结果 dict。避免 shlex.split 和安全门禁逻辑重复。"""
@@ -562,7 +577,14 @@ def _run_verification_cmd(vcmd: str, worktree: Path, attempt: int, env: dict, lo
     import re as _re
     vcmd = _re.sub(r'^cd\s+\S+\s*(&&|;|&)\s*', '', vcmd.strip()).strip()
 
-    result_entry = {"command": vcmd[:200], "exit_code": -1, "duration_ms": 0, "attempt": attempt}
+    result_entry = {
+        "command": vcmd[:200],
+        "exit_code": -1,
+        "duration_ms": 0,
+        "attempt": attempt,
+        # ADR-025 §2.5：每条验证结果都有稳定 ID，供 AC 证据引用
+        "verification_result_id": "vr-" + os.urandom(8).hex(),
+    }
 
     # ── 安全门禁 ──
     safe, reason = _is_safe_verification_command(vcmd)
@@ -587,6 +609,8 @@ def _run_verification_cmd(vcmd: str, worktree: Path, attempt: int, env: dict, lo
             pass
 
     # ── 执行命令 ──
+    # ADR-025 §2.5：记录执行当时的 HEAD（不是事后从交付集合挑一个 commit）。
+    result_entry["commit_hash"] = _git_head_sha(worktree)
     try:
         v_start = time.time()
         # 支持 && 链：拆分为多个子命令逐个执行（与 _is_safe_verification_command 的
@@ -622,6 +646,85 @@ def _run_verification_cmd(vcmd: str, worktree: Path, attempt: int, env: dict, lo
         result_entry["exit_code"] = -1
 
     return result_entry
+
+
+# ── Spec-Anchored 命令类证据（ADR-025 §2.5 / §2.9） ──────────────────
+
+def _load_anchor_bindings(task_dir) -> Optional[dict]:
+    """读取锚定任务的 AC 命令绑定；非锚定或不可用时返回 None（不阻断执行）。"""
+    if not task_dir:
+        return None
+    try:
+        from .spec import load_spec_snapshot, parse_ac_declarations
+        task_root = Path(task_dir)
+        meta = json.loads((task_root / "meta.json").read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or str(meta.get("spec_mode") or "off") != "anchored":
+            return None
+        snapshot = load_spec_snapshot(task_root, meta)
+        if not snapshot.get("ok") or snapshot.get("data") is None:
+            return None
+        declarations, _ = parse_ac_declarations(
+            snapshot["data"].decode("utf-8", errors="replace"))
+        by_command: dict[str, list[str]] = {}
+        for declaration in declarations:
+            if declaration.get("method") != "command":
+                continue
+            command = str(declaration.get("command") or "")
+            if command:
+                by_command.setdefault(command, []).append(str(declaration.get("ac_id")))
+        return {"spec_hash": str(meta.get("spec_hash") or ""), "by_command": by_command}
+    except Exception:  # noqa: BLE001 - 证据写入失败不得阻断执行
+        return None
+
+
+def _append_ac_evidence(task_dir, sub_id: str, records: list, logger: logging.Logger) -> None:
+    """追加命令类证据到 ac_evidence/<sub-id>.jsonl（单行写 + fsync）。"""
+    if not records:
+        return
+    safe_sub = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(sub_id or "unknown"))
+    directory = Path(task_dir) / "ac_evidence"
+    target = directory / f"sub-{safe_sub}.jsonl"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as fh:
+            for record in records:
+                payload = json.dumps(record, ensure_ascii=False)
+                if len(payload.encode("utf-8")) > 64 * 1024:
+                    logger.warning(f"[spec_anchor] 证据过大跳过（>64KiB）: {record.get('ac_id')}")
+                    continue
+                fh.write(payload + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError as exc:
+        logger.warning(f"[spec_anchor] 证据追加失败（忽略，不影响验证）: {exc}")
+
+
+def _write_ac_evidence_for_command(task_dir, sub_id: str, bindings: Optional[dict],
+                                   command: str, vr_entry: dict,
+                                   logger: logging.Logger) -> list:
+    """命令命中 AC 绑定时追加证据；返回写入的记录（供测试断言）。"""
+    if not bindings or vr_entry.get("rejected"):
+        return []
+    ac_ids = (bindings.get("by_command") or {}).get(command) or []
+    if not ac_ids:
+        return []
+    result = "passed" if vr_entry.get("exit_code") == 0 else "failed"
+    records = [{
+        "evidence_id": "ev-" + os.urandom(8).hex(),
+        "ac_id": ac_id,
+        "spec_hash": bindings.get("spec_hash") or "",
+        "method": "command",
+        "command": command,
+        "result": result,
+        "attempt": vr_entry.get("attempt"),
+        "verification_result_id": vr_entry.get("verification_result_id"),
+        "commit_hash": vr_entry.get("commit_hash"),
+        "actor": None,
+        "at": None,
+        "note": None,
+    } for ac_id in ac_ids]
+    _append_ac_evidence(task_dir, sub_id, records, logger)
+    return records
 
 
 def _apply_resource_limits():
@@ -2013,6 +2116,8 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
         console.emit("subtask_activity", {"sub_id": sub_id, "activity": "Verifying changes"})
 
         _verify_loop_start = time.time()
+        # ADR-025 §2.5：锚定任务的 AC 命令绑定（非锚定任务为 None，零行为变化）
+        _anchor_bindings = _load_anchor_bindings(task_dir)
 
         while retry_count <= max_retries:
             # P2 Layer 3b: 中断信号→退出验证循环（由 _install_subtask_sigterm_handler 设置）
@@ -2049,6 +2154,9 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                 if vcmd in _acceptance_cmd_set:
                     vr_entry["type"] = "acceptance"
                 verification_results.append(vr_entry)
+                # ADR-025 §2.5：命中 AC 绑定时由验证循环追加命令类证据
+                _write_ac_evidence_for_command(
+                    task_dir, sub_id, _anchor_bindings, vcmd, vr_entry, logger)
                 verification_ms += vr_entry.get("duration_ms", 0)
 
                 if vr_entry.get("rejected"):

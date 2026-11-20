@@ -39,6 +39,7 @@ class BatchItem:
     task: str
     stage: str = ""
     automation: str = "pending"
+    spec_path: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {"card_id": self.card_id, "title": self.title, "repo": self.repo,
@@ -92,7 +93,8 @@ def select_cards(*, stage: str = "implementation", limit: int = 5,
         items.append(BatchItem(card_id=card_id, title=str(card.get("title") or ""),
                                repo=repo, task=_card_task_text(card),
                                stage=str(card.get("stage") or ""),
-                               automation=str(card.get("automation") or "pending")))
+                               automation=str(card.get("automation") or "pending"),
+                               spec_path=str(card.get("spec_path") or "")))
         if limit and len(items) >= int(limit):
             break
     return items
@@ -142,6 +144,13 @@ def run_batch(items: Sequence[BatchItem], *, dry_run: bool = True, keep_going: b
             continue
         argv = [sys.executable, "-m", "agent_go", "--json", "run", item.repo, item.task,
                 "--yes", "--parallel", str(max(1, int(parallel)))]
+        # 与 Web dispatch 对齐：卡片关联的 Task Spec 必须进入执行链（L1 准入 + 锚定证据）
+        if item.spec_path:
+            if Path(item.spec_path).is_file():
+                argv += ["--spec", item.spec_path]
+            else:
+                logger.warning("[batch] 卡片 %s 的 spec_path 不存在（不传 --spec）: %s",
+                               item.card_id, item.spec_path)
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             stdout, returncode = proc.stdout or "", proc.returncode

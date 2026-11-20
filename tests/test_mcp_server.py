@@ -53,6 +53,7 @@ class TestToolSchemas:
         assert props["task"]["type"] == "string"
         assert props["parallel"]["default"] == 1
         assert props["wait"]["default"] is False
+        assert props["spec_path"]["type"] == "string"
 
     def test_resume_task_required(self):
         t = next(x for x in TOOLS if x["name"] == "resume_task")
@@ -784,6 +785,36 @@ class TestAcceptanceMcpSurface:
         assert "--accept-tests" in cmd and cmd[cmd.index("--confirm-mode") + 1] == "web"
         # --yes 仍随 _argv 基座携带（交互确认全跳过）；--json 保持顶层前置
         assert "--yes" in cmd and cmd[3] == "--json"
+
+    def test_run_task_appends_spec_path(self, server, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+
+        spec = tmp_path / "task.md"
+        spec.write_text("spec_mode: off\n", encoding="utf-8")
+        captured = {}
+        monkeypatch.setattr(server, "_check_repo_allowed", lambda repo: True)
+
+        def _fake_spawn(cmd):
+            captured["cmd"] = list(cmd)
+            proc = MagicMock()
+            proc.pid = 1
+            return proc
+
+        monkeypatch.setattr(server, "_spawn", _fake_spawn)
+        monkeypatch.setattr(server, "_read_agentgo_start",
+                            lambda proc: "task-20261120-000000-000-abcd")
+        monkeypatch.setattr(server, "_start_activity_monitor", lambda proc, tid: None)
+        server._tool_run_task({"repo": "/tmp/repo", "task": "x",
+                               "spec_path": str(spec)}, token="")
+        cmd = captured["cmd"]
+        assert cmd[cmd.index("--spec") + 1] == str(spec)
+
+    def test_run_task_rejects_missing_spec(self, server, monkeypatch):
+        monkeypatch.setattr(server, "_check_repo_allowed", lambda repo: True)
+        with pytest.raises(MCPError) as exc:
+            server._tool_run_task({"repo": "/tmp/repo", "task": "x",
+                                   "spec_path": "/definitely/missing.md"}, token="")
+        assert exc.value.code == "AGENT_GO_SPEC_INVALID"
 
     def test_acceptance_review_policy_deny(self, server, tmp_path, monkeypatch):
         """spec_test.mcp_review=deny ⇒ 拒绝代审（只允许 CLI/web 人工通道），且不落盘。"""

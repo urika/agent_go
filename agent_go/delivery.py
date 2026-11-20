@@ -90,6 +90,267 @@ def apply_delivery_result(meta: dict[str, Any], repo: str | Path | None = None) 
     return result
 
 
+def _git_rev_parse(repo: str | Path, ref: str) -> str:
+    """解析 ref 为完整 SHA；失败返回空串。"""
+    if not repo or not ref:
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", ref], cwd=str(repo),
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def freeze_delivery_commit(meta: dict[str, Any], repo: str | Path) -> str:
+    """冻结任务侧交付 SHA（ADR-025 §2.6 / REQ-021）。
+
+    同一 attempt 内若已冻结则不重算；无 delivery branch 时返回现有值或空串。
+    """
+    frozen = str(meta.get("delivery_commit") or "")
+    if frozen:
+        return frozen
+    branch = str(meta.get("delivery_branch") or "")
+    if not branch:
+        return ""
+    sha = _git_rev_parse(repo, branch)
+    if sha:
+        meta["delivery_commit"] = sha
+    return sha
+
+
+def record_pending_evidence(meta: dict[str, Any], repo: str | Path) -> bool:
+    """交付就绪阶段：冻结任务侧 SHA 并记录 route=pending（暂无 PR/merge 证明）。"""
+    from .spec_anchor import record_delivery_evidence
+
+    sha = freeze_delivery_commit(meta, repo)
+    branch = str(meta.get("delivery_branch") or "")
+    if not sha or not branch:
+        return False
+    try:
+        record_delivery_evidence(
+            meta, route="pending", delivery_commit=sha, delivery_branch=branch,
+        )
+        return True
+    except ValueError:
+        return False
+
+
+def record_pr_evidence(
+    meta: dict[str, Any],
+    repo: str | Path,
+    pr_url: str,
+    head_ref: str,
+    base_ref: str,
+) -> bool:
+    """记录 PR 交付身份（ADR-025 §2.6）：head OID 必须等于冻结的任务侧 SHA。"""
+    from .spec_anchor import record_delivery_evidence
+
+    head_sha = _git_rev_parse(repo, head_ref)
+    base_sha = _git_rev_parse(repo, base_ref)
+    if not head_sha or not pr_url:
+        return False
+    frozen = str(meta.get("delivery_commit") or "") or head_sha
+    if frozen != head_sha:
+        return False
+    meta["delivery_commit"] = frozen
+    branch = str(meta.get("delivery_branch") or head_ref)
+    try:
+        record_delivery_evidence(
+            meta, route="pr", delivery_commit=frozen, delivery_branch=branch,
+            pr_url=pr_url, pr_head_sha=head_sha, pr_base_sha=base_sha or None,
+        )
+        return True
+    except ValueError:
+        return False
+
+
+def record_merge_evidence(
+    meta: dict[str, Any],
+    repo: str | Path,
+    merge_commit: str,
+    target_branch: str | None = None,
+) -> bool:
+    """把显式 merge 的父关系写入 delivery_evidence（ADR-025 §2.6）。
+
+    返回 True = 记录有效；False = 无法证明（调用方仍走 finalize，门会阻断）。
+    """
+    if not merge_commit:
+        return False
+    from .spec_anchor import record_delivery_evidence
+
+    frozen = str(meta.get("delivery_commit") or "")
+    if not frozen:
+        frozen = freeze_delivery_commit(meta, repo)
+    branch = str(meta.get("delivery_branch") or "")
+    target = target_branch or str(meta.get("target_branch") or meta.get("base_branch") or "")
+
+    parents: list[str] = []
+    try:
+        proc = subprocess.run(
+            ["git", "rev-list", "--parents", "-n", "1", merge_commit],
+            cwd=str(repo), capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode == 0:
+            parents = proc.stdout.strip().split()
+    except (OSError, subprocess.SubprocessError):
+        parents = []
+
+    try:
+        if len(parents) == 3:  # <commit> <first> <second>
+            record_delivery_evidence(
+                meta,
+                route="merge",
+                delivery_commit=frozen or parents[2],
+                delivery_branch=branch,
+                merge={
+                    "kind": "two_parent",
+                    "explicit_merge_commit": merge_commit,
+                    "target_branch": target,
+                    "target_tip_sha": parents[1],
+                    "first_parent_sha": parents[1],
+                    "second_parent_sha": parents[2],
+                },
+            )
+            return True
+        if frozen and merge_commit == frozen:
+            record_delivery_evidence(
+                meta,
+                route="merge",
+                delivery_commit=frozen,
+                delivery_branch=branch,
+                merge={
+                    "kind": "fast_forward",
+                    "explicit_merge_commit": merge_commit,
+                    "target_branch": target,
+                    "target_tip_sha": merge_commit,
+                    "first_parent_sha": None,
+                    "second_parent_sha": None,
+                },
+            )
+            return True
+    except (ValueError, KeyError):
+        return False
+    return False
+
+
+def finalize_delivery(
+    meta: dict[str, Any],
+    repo: str | Path | None = None,
+    task_dir: str | Path | None = None,
+    scope_result: dict[str, Any] | None = None,
+    facts: Any = None,
+    legacy_mode: str = "predicate",
+) -> dict[str, Any]:
+    """唯一成功状态写入口（ADR-025 §2.4）。
+
+    非锚定任务按 ``legacy_mode`` 复刻既有写入口的语义（判定条件不变）：
+      - "predicate"：原 Accepted Delivery 判定（pipeline）
+      - "unconditional"：外部动作已成功（PR 创建/复用、GitHub 已合并）
+      - "no_failures"：无 failed/blocked 即成功（本地 merge / bench local）
+    锚定任务：原判定 ∧ 规格门；成功后才写 ``spec_hash_verified``。
+    """
+    anchored = str(meta.get("spec_mode") or "off") == "anchored"
+    if not anchored:
+        base = evaluate_accepted_delivery(meta, repo)
+        if legacy_mode == "unconditional":
+            ok = True
+        elif legacy_mode == "no_failures":
+            ok = not any(
+                r.get("status") in ("failed", "blocked") for r in meta.get("results", [])
+            )
+        else:
+            ok = bool(base.get("accepted_delivery"))
+        if ok:
+            meta.update({
+                "accepted_delivery": True,
+                "delivery_failed": False,
+                "delivery_error": "",
+                "accepted_delivery_reasons": [],
+            })
+            if meta.get("status_schema_version"):
+                meta["status"] = "ACCEPTED_DELIVERY"
+            result = {"accepted_delivery": True, "delivery_failed": False,
+                      "accepted_delivery_reasons": []}
+        else:
+            meta.update(base)
+            result = dict(base)
+            if meta.get("status_schema_version") and meta.get("delivery_attempted"):
+                meta["status"] = "DELIVERY_FAILED"
+        try:
+            from .planning import refresh_goal_adherence
+            refresh_goal_adherence(meta)
+        except Exception:  # noqa: BLE001
+            pass
+        return result
+
+    from .spec_anchor import check_delivery_scope, evaluate_conjunctive, load_anchor_facts
+
+    # ADR §2.9：交付阶段重算追踪，避免使用 pipeline 收尾时的旧快照。
+    if task_dir is not None:
+        try:
+            from .governance import assess_traceability
+            meta["traceability"] = assess_traceability(meta)
+        except Exception:  # noqa: BLE001 - 缺失按 incomplete 处理
+            pass
+
+    if facts is None:
+        scope = scope_result
+        if scope is None and task_dir is not None and repo:
+            try:
+                scope = check_delivery_scope(meta, repo, task_dir=task_dir)
+            except Exception:  # noqa: BLE001
+                scope = {"status": "unknown", "changed_paths": []}
+        if task_dir is not None:
+            facts = load_anchor_facts(task_dir, scope, meta)
+
+    base = evaluate_accepted_delivery(meta, repo)
+    if facts is None:
+        ok, reasons = False, ["anchor_facts_unavailable"]
+    else:
+        ok, reasons = evaluate_conjunctive(bool(base.get("accepted_delivery")), facts)
+
+    if ok:
+        meta.update({
+            "accepted_delivery": True,
+            "delivery_failed": False,
+            "delivery_error": "",
+            "accepted_delivery_reasons": [],
+        })
+        if meta.get("status_schema_version"):
+            meta["status"] = "ACCEPTED_DELIVERY"
+        if facts is not None and getattr(facts, "anchored", False):
+            meta["spec_hash_verified"] = facts.spec_hash
+        if anchored:
+            meta["anchor_gate_reasons"] = []
+        result = {"accepted_delivery": True, "delivery_failed": False,
+                  "accepted_delivery_reasons": []}
+    else:
+        final_reasons = reasons or list(base.get("accepted_delivery_reasons") or [])
+        meta.update({
+            "accepted_delivery": False,
+            "delivery_failed": bool(meta.get("delivery_attempted")),
+            "accepted_delivery_reasons": final_reasons,
+        })
+        # ADR-025 §2.8：门原因单独留痕，供分层指标单列 `unknown`，不混入能力失败。
+        if anchored:
+            meta["anchor_gate_reasons"] = list(reasons or [])
+        if meta.get("status_schema_version"):
+            if meta.get("status") == "ACCEPTED_DELIVERY" or meta.get("delivery_attempted"):
+                meta["status"] = "DELIVERY_FAILED"
+        result = {"accepted_delivery": False, "delivery_failed": bool(meta.get("delivery_failed")),
+                  "accepted_delivery_reasons": final_reasons}
+
+    try:
+        from .planning import refresh_goal_adherence
+        refresh_goal_adherence(meta)
+    except Exception:  # noqa: BLE001 - 观测层失败不影响判定
+        pass
+    return result
+
+
 def create_delivery_branch(
     repo: str | Path,
     task_id: str,
@@ -287,6 +548,7 @@ def apply_local_delivery(
     repo: str | Path,
     meta: dict[str, Any],
     advance_target: bool = False,
+    task_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """本地交付：把 delivery branch merge 进 target branch（不经 GitHub PR）。
 
@@ -384,15 +646,14 @@ def apply_local_delivery(
 
     meta["explicit_merge_commit"] = result["merge_commit"]
     meta["delivery_attempted"] = True
-    meta["delivery_failed"] = False
     meta["delivery_error"] = ""
     meta["delivery_mode"] = "local_advance" if advance_target else "bench_local"
-    meta.pop("accepted_delivery_reasons", None)
-    if not any(r.get("status") in ("failed", "blocked") for r in meta.get("results", [])):
-        meta["accepted_delivery"] = True
-        if meta.get("status_schema_version"):
-            meta["status"] = "ACCEPTED_DELIVERY"
-    # ISSUE-52：交付状态已变更，重算 goal 回溯消除 delivery_unmet 时序假阳性
-    from .planning import refresh_goal_adherence
-    refresh_goal_adherence(meta)
+    # ADR-025 §2.4：成功状态只能由 finalize_delivery 写入。锚定任务先固化任务侧
+    # 交付 SHA 并记录 merge 父关系，再由门判定；非锚定任务等价于旧路径。
+    if str(meta.get("spec_mode") or "off") == "anchored":
+        freeze_delivery_commit(meta, repo_path)
+        record_merge_evidence(meta, repo_path, result["merge_commit"], target)
+    finalize_delivery(meta, repo_path, task_dir=task_dir, legacy_mode="no_failures")
+    result["accepted_delivery"] = meta.get("accepted_delivery")
+    result["delivery_failed"] = meta.get("delivery_failed")
     return result

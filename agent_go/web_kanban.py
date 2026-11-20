@@ -30,6 +30,40 @@ from .web_data import (
 logger = logging.getLogger(__name__)
 
 
+def _usable_card_spec(spec_path: str, repo: str, card_id: str) -> str:
+    """卡片 Spec 能否直接进 `run --spec`：存在、可解析、过 L1 才返回原路径。
+
+    看板拆解生成的 Spec 常因章节过短而未过 L1；`run --spec` 遇到 L1 错误会
+    直接退出，派发就变成必然失败。这里做确定性预判：不合格返回空串（调用方
+    按描述派发，保持旧行为），并留一条告警说明该修哪里——不静默降级。
+    """
+    path = Path(spec_path)
+    if not path.is_file():
+        logger.warning("[kanban] 卡片 %s 的 spec_path 不存在: %s", card_id, spec_path)
+        return ""
+    try:
+        from .spec import parse_spec, validate_spec_l1
+
+        spec = parse_spec(path)
+        if spec is None:
+            logger.warning("[kanban] 卡片 %s 的 Spec 解析失败: %s", card_id, spec_path)
+            return ""
+        repo_path = Path(repo) if repo else None
+        violations = validate_spec_l1(
+            spec, repo_path, anchored=(spec.spec_mode == "anchored"))
+        errors = [v for v in violations if v.severity != "warning"]
+        if errors:
+            logger.warning(
+                "[kanban] 卡片 %s 的 Spec 未过 L1（%d 项），本次按描述派发: %s",
+                card_id, len(errors), "; ".join(f"{v.check}:{v.message}" for v in errors[:3]),
+            )
+            return ""
+        return str(path)
+    except Exception as exc:  # noqa: BLE001 - 预判失败不得阻断派发
+        logger.warning("[kanban] 卡片 %s 的 Spec 预检异常（按描述派发）: %s", card_id, exc)
+        return ""
+
+
 # ── 任务状态快照（api_kanban 复用，meta 签名缓存避免每请求全量解析）──
 
 _task_status_cache: dict[str, dict] = {}
@@ -155,8 +189,13 @@ class WebKanbanMixin:
         self._reply_json(200, {"ok": True, "card": card})
 
     def _op_kanban_decompose(self, body: dict, token: str) -> None:
-        """需求拆解（decompose）：本地 LLM 按预设模板把复杂需求拆解为功能单元，
-        每单元生成 Task Spec（7 章节 Markdown），可选自动建看板卡片。"""
+        """需求拆解：复杂需求 → 功能单元 → Task Spec（可选建卡）。
+
+        逻辑在 `requirement_decompose.decompose_requirement`（与 CLI 共用），
+        本方法只负责 HTTP 状态映射与审计。
+        """
+        from .requirement_decompose import RequirementDecomposeError, decompose_requirement
+
         requirement = str(body.get("requirement") or "").strip()
         if not requirement:
             self._reply_json(400, {"error": "requirement 不能为空"})
@@ -165,103 +204,23 @@ class WebKanbanMixin:
         repo = str(body.get("repo") or "").strip()
         stage = str(body.get("stage") or "brainstorm")
 
-        # ── 模板 1：需求拆解为功能单元（JSON 数组）──
-        from .api import call_api
-        from .config import load_config
-        config = load_config()
-        # 本地模型做需求拆解是长推理任务（35B 级可能超默认 120s timeout）→ 加大到 300s
-        config = dict(config)
-        config["plan_api"] = dict(config.get("plan_api", {}))
-        config["plan_api"]["timeout_ms"] = int(config["plan_api"].get("timeout_ms", 120000)) * 3
-        decompose_prompt = (
-            "你是一个需求分析专家。把以下复杂业务需求拆解为可独立交付的功能单元。"
-            "每个功能单元应是单一模块/功能点（可独立实现和验证，避免跨模块耦合）。\n\n"
-            f"===== 复杂需求 =====\n{requirement}\n===== 结束 =====\n\n"
-            "输出要求：只输出合法 JSON 数组（不要 markdown 包裹），每个元素一个功能单元，字段：\n"
-            '{"title": "功能单元标题（动词短语）", "goal": "该单元的目标", '
-            '"scope_hint": "范围提示（改什么/不动什么）", "task_type": "feature|bugfix|refactor|test|docs|infra", '
-            '"priority": 1-5的数（1最高）}\n'
-            "拆解为 3-8 个功能单元，按业务逻辑排序（基础/依赖先行）。"
-        )
-        messages = [
-            {"role": "system", "content": "You are a requirements analyst. Output ONLY valid JSON array."},
-            {"role": "user", "content": decompose_prompt},
-        ]
         try:
-            content = call_api(config, messages, logger)
-        except Exception as e:
-            _audit("kanban.decompose", {"requirement": requirement[:100]}, str(e), False, token)
-            self._reply_json(422, {"error": f"LLM 拆解失败: {e}"})
-            return
-
-        # 解析功能单元 JSON（容错 markdown 包裹）
-        import re as _re
-        units: list = []
-        try:
-            text = content.strip()
-            m = _re.search(r"\[\s*\{.*\}\s*\]", text, _re.S)
-            if m:
-                text = m.group(0)
-            data = json.loads(text)
-            if isinstance(data, dict):
-                data = data.get("units") or data.get("features") or [data]
-            units = [u for u in data if isinstance(u, dict) and u.get("title")][:8]
-        except (json.JSONDecodeError, TypeError) as e:
-            _audit("kanban.decompose", {"requirement": requirement[:100]}, f"解析失败: {e}", False, token)
-            self._reply_json(422, {"error": f"LLM 返回无法解析为功能单元 JSON: {e}"})
-            return
-        if not units:
-            self._reply_json(422, {"error": "未拆解出功能单元"})
-            return
-
-        # ── 模板 2：每单元生成 Task Spec + 可选建卡 ──
-        from .config import AGENT_GO_DIR
-        from . import kanban
-        specs_dir = AGENT_GO_DIR / "specs"
-        specs_dir.mkdir(parents=True, exist_ok=True)
-        specs_out = []
-        cards_out = []
-        for i, u in enumerate(units, 1):
-            spec_prompt = (
-                "为以下功能单元生成一份 Task Spec 需求文档（Markdown，7 章节）。\n\n"
-                f"功能单元: {u.get('title')}\n目标: {u.get('goal', '')}\n"
-                f"范围提示: {u.get('scope_hint', '')}\n类型: {u.get('task_type', 'feature')}\n\n"
-                "输出 Markdown，章节：# Task Spec: <标题>\n## §1 目标\n## §2 动机\n## §3 范围\n"
-                "## §4 约束\n## §5 验收标准（可执行命令/测试）\n## §6 参考资料\n## §7 已知风险\n"
-                "顶部加元数据行: task_type: <类型>"
+            result = decompose_requirement(
+                requirement, repo=repo, stage=stage,
+                auto_create=auto_create, logger=logger,
             )
-            try:
-                spec_md = call_api(config, [
-                    {"role": "system", "content": "You write Task Spec documents. Output ONLY Markdown."},
-                    {"role": "user", "content": spec_prompt},
-                ], logger)
-            except Exception as e:
-                spec_md = f"# Task Spec: {u.get('title')}\n\n(生成失败: {e})"
-            _slug = _re.sub(r"[^a-z0-9]+", "-", str(u.get("title", "")).lower()).strip("-")[:40]
-            spec_file = specs_dir / f"unit-{i}-{_slug or f'unit-{i}'}.md"
-            spec_file.write_text(spec_md, encoding="utf-8")
-            specs_out.append({"unit": u.get("title"), "spec_path": str(spec_file)})
+        except RequirementDecomposeError as exc:
+            _audit("kanban.decompose", {"requirement": requirement[:100]}, str(exc), False, token)
+            self._reply_json(422, {"error": str(exc)})
+            return
 
-            if auto_create:
-                try:
-                    card = kanban.create_card(
-                        title=str(u.get("title", ""))[:80], type="implementation",
-                        stage=stage, repo=repo,
-                        description=f"【目标】{u.get('goal', '')}\n\n【范围】{u.get('scope_hint', '')}",
-                        spec_path=str(spec_file),
-                    )
-                    cards_out.append({"unit": u.get("title"), "card_id": card["id"],
-                                      "automation": card.get("automation")})
-                except Exception as e:
-                    cards_out.append({"unit": u.get("title"), "error": str(e)[:80]})
-
-        _audit("kanban.decompose", {"requirement": requirement[:100], "units": len(units),
-                                    "auto_create": auto_create},
-               {"units": len(units), "cards": len(cards_out)}, True, token)
-        self._reply_json(200, {
-            "ok": True, "units": units, "specs": specs_out, "cards": cards_out,
-            "note": "人工 review spec 后可用 agent_go spec validate 准入审查；卡片已进入看板编排流" if auto_create else "",
-        })
+        _audit("kanban.decompose",
+               {"requirement": requirement[:100], "units": len(result["units"]),
+                "auto_create": auto_create},
+               {"units": len(result["units"]), "cards": len(result["cards"])}, True, token)
+        note = ("人工 review spec 后可用 agent_go spec validate 准入审查；卡片已进入看板编排流"
+                if auto_create else "")
+        self._reply_json(200, {"ok": True, **result, "note": note})
 
     def _op_kanban_import_spec(self, body: dict, token: str) -> None:
         """POST /api/kanban/import-spec：从 Task Spec 需求文档生成看板卡片。
@@ -476,9 +435,17 @@ class WebKanbanMixin:
                     logger.warning("[kanban] 通知发送失败（不影响回流）: %s", _ne)
             except Exception as e:
                 logger.warning("[kanban] 状态回流失败: %s", e)
+        # 结构化需求入口：卡片关联的 Task Spec 必须真正进入 run --spec，
+        # 否则 L1 准入、REQ/AC 追踪与锚定模式全部落空（Spec 只变成一段描述文本）。
+        # 但 Spec 未过 L1 时本次按描述派发（保持原行为），避免把必然失败的子进程
+        # 派发出去；告警提示先修 Spec，由人决定何时启用严格契约。
+        _spec_path = str(card.get("spec_path") or "").strip()
+        if _spec_path:
+            _spec_path = _usable_card_spec(_spec_path, repo, card_id)
         task_runner.start_run(repo, task_text, parallel=parallel,
                               confirm_mode=confirm_mode, wait_for_id=False,
-                              on_task_id=_on_task_id, on_exit=_on_exit)
+                              on_task_id=_on_task_id, on_exit=_on_exit,
+                              spec_path=_spec_path)
         result = {"ok": True, "status": "starting",
                   "note": "任务后台派发中（task_id 解析后自动关联并流转到 implementation 列）"}
         _audit("kanban.dispatch", {"card_id": card_id, "repo": repo}, result, True, token)

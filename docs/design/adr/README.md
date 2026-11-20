@@ -26,4 +26,15 @@
 - [ADR-020 长跑硬化 Durable State（Proposed，U2：波次/attempt 级断点 + recover 长窗口扩展）](ADR-020-long-run-durable-state.md)
 - [ADR-021 自引用开发隔离与子命令注册器（Accepted 2026-10-27：三层自动隔离 + commands/ 插件目录零 cli.py 修改）](ADR-021-self-dev-isolation-and-registry.md)
 - [ADR-022 实例历史卡——instance-archive 消费（Implemented 2026-10-31，FR-A11/I-4：spec instance_id 绑定，executor 注入 TASK.md，默认关）](ADR-022-实例历史卡-instance-archive-消费.md)
+- [ADR-023 制度三件套：持久副作用队列 / 观察放权 / 阶段派生（Implemented 2026-11-01，P0–P2：effects.py 默认关 + triggers accept_mode + stage.py 派生，移植自 dsh-superagent 调研）](ADR-023-effects-observe-stage.md)
 - [ADR-024 跨仓资产供给——asset-supply 消费（Implemented 2026-11-15，I-7：spec supply_facets 绑定，executor 注入 TASK.md，默认关）](ADR-024-跨仓资产供给-asset-supply-消费.md)
+- [ADR-025 Spec-Anchored 交付门与证据 / 范围契约（**Accepted 2026-11-20**；v1.4 第二刀前置已满足，实现按附录 A 编排）](ADR-025-spec-anchored-delivery-gate.md)
+
+## 编号预留（不是已存在或已批准的决策）
+
+- **ADR-026（预留，未起草）**：需求入口的卡片数据契约——`depends_on` 依赖字段、
+  `spec_status` 质量分级，以及「依赖满足以 `accepted_delivery` 为判据」。属数据契约与
+  边界决策，F-REQ 组开工前必须先 Accepted。需求见
+  [需求入口能力规格](../requirement-intake-requirements-20261120.md) §8、roadmap §7.19。
+- ADR-025 已于 2026-11-20 Accepted，第二刀前置已满足；
+  ADR-023 是 effects / observe / stage 决策，不构成本门禁。

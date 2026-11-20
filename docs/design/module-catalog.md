@@ -1,7 +1,7 @@
 # agent_go 模块职责目录
 
 > 状态：As-Built 模块映射
-> 更新日期：2026-11-15（新增 supply_consumer.py：跨仓资产供给消费 I-7〔ADR-024：只读 swe-eval 三件套投影（wiki-cards.jsonl/typology.json/registry.yaml）＋三过滤 approved∧非 stale∧facet → executor 注入 TASK.md「供给参考」段，全链 fail-open 默认关〕；前次 2026-10-31：新增 instance_history.py：实例历史卡 FR-A11/I-4〔ADR-022：spec 元数据 instance_id 绑定 → cli 自动启用 → executor 在 TASK.md「## Spec 约束」后注入同实例跨批评测史，读 swe-eval instance-archive（instance_event/v1，D9 文件路径即接口）；全链 fail-open 默认关，状态 implemented（有单测）〕；前次 2026-10-27：新增 issue_link_gitlab.py：GitLab 工单联动 T-C2/ENT-4（issue_link._issue_sync_entrypoint 按 issues.platform 分派，同 ADR-015 纪律默认关）＋新增 watchdog_v2.py：U3 无进展加固纯函数层〔ADR-019〕＋dual_verify.py：U4 双验证事后独立复核 harness〔默认不进主链路〕；前次 2026-10-26：新增 packs.py 场景包内核 ENT-7（--pack 已接线，真实业务包留待 U6）＋triggers.py 事件触发器内核 ENT-4（triggers check 已接线，规则缺省即关）＋problems/decision_log 增 owner/expires_at 治理字段（ENT-5a）＋tools/wiki_harvest.py 收割器（ENT-5b，vault ~/APP/agent_go-wiki）；前次：2026-10-21 新增 codex_backend/openhands_backend：阶段十五 U1 worker 锦标赛臂（spec task-worker-tournament-harness-20261021，默认关）；前次：2026-10-05 新增 issue_link.py：Problem↔issue 联动（ADR-015，默认关）＋batch_runner.py：看板串行批跑；前次：local_model.py：本地模型生命周期 P0 只读管理面；前次：rule_set.py：规则集管线 P0（概念设计 rule-set-pipeline-design §7，零 runtime 接入）；前次：B16 spec_test.py：spec-to-test 验收测试管线（ADR-012）；再前次：2026-09-05 ISSUE-55 web_server.py 拆分为 web_data/web_ops/web_kanban/web_handler/web_frontend + 组合层；B8 dsh_backend + ADR-010 阶段 1 harvest_trajectory 钩子；B7 zcode_backend + B6 opencode_backend + B4 声明式 backend 路由 + B3 pi_backend + B2 AgentLoop 加固）
+> 更新日期：2026-11-15（新增 supply_consumer.py：跨仓资产供给消费 I-7〔ADR-024：只读 swe-eval 三件套投影（wiki-cards.jsonl/typology.json/registry.yaml）＋三过滤 approved∧非 stale∧facet → executor 注入 TASK.md「供给参考」段，全链 fail-open 默认关〕；前次 2026-11-01：新增 effects.py：持久副作用队列 P0〔ADR-023：SQLite effects.sqlite3，kind+key 幂等/seq 保序/generation 防覆盖/指数退避/dead；notify 接线 + run/resume 启动补投 + `effects list|drain|dead`，默认关〕＋stage.py：Ticket 阶段派生与结构化 attention P2〔ADR-023：首匹配表 person/*/working/idle/ended，不写第二份状态；status.task_stage/cmd_show/web_data 暴露〕＋triggers.py 增 accept_mode 三档 P1〔auto 默认/observe 只记决策不建卡/off 跳过，非法值 fail-safe 落 observe〕；前次 2026-10-31：新增 instance_history.py：实例历史卡 FR-A11/I-4〔ADR-022：spec 元数据 instance_id 绑定 → cli 自动启用 → executor 在 TASK.md「## Spec 约束」后注入同实例跨批评测史，读 swe-eval instance-archive（instance_event/v1，D9 文件路径即接口）；全链 fail-open 默认关，状态 implemented（有单测）〕；前次 2026-10-27：新增 issue_link_gitlab.py：GitLab 工单联动 T-C2/ENT-4（issue_link._issue_sync_entrypoint 按 issues.platform 分派，同 ADR-015 纪律默认关）＋新增 watchdog_v2.py：U3 无进展加固纯函数层〔ADR-019〕＋dual_verify.py：U4 双验证事后独立复核 harness〔默认不进主链路〕；前次 2026-10-26：新增 packs.py 场景包内核 ENT-7（--pack 已接线，真实业务包留待 U6）＋triggers.py 事件触发器内核 ENT-4（triggers check 已接线，规则缺省即关）＋problems/decision_log 增 owner/expires_at 治理字段（ENT-5a）＋tools/wiki_harvest.py 收割器（ENT-5b，vault ~/APP/agent_go-wiki）；前次：2026-10-21 新增 codex_backend/openhands_backend：阶段十五 U1 worker 锦标赛臂（spec task-worker-tournament-harness-20261021，默认关）；前次：2026-10-05 新增 issue_link.py：Problem↔issue 联动（ADR-015，默认关）＋batch_runner.py：看板串行批跑；前次：local_model.py：本地模型生命周期 P0 只读管理面；前次：rule_set.py：规则集管线 P0（概念设计 rule-set-pipeline-design §7，零 runtime 接入）；前次：B16 spec_test.py：spec-to-test 验收测试管线（ADR-012）；再前次：2026-09-05 ISSUE-55 web_server.py 拆分为 web_data/web_ops/web_kanban/web_handler/web_frontend + 组合层；B8 dsh_backend + ADR-010 阶段 1 harvest_trajectory 钩子；B7 zcode_backend + B6 opencode_backend + B4 声明式 backend 路由 + B3 pi_backend + B2 AgentLoop 加固）
 
 | 模块 | 主要职责 | 关键输出 |
 |---|---|---|
@@ -36,14 +36,19 @@
 | `role_skill_map.py` | Config-driven 规则匹配：keywords / file patterns / agent type → skills | matched skills |
 | `agents.py` | Agent 类型定义（developer/architect/reviewer/tester）的 Claude 配置 | agent config |
 | `skills.py` | Skill 加载器：解析 YAML frontmatter + Markdown body 的 SKILL.md | rendered skills |
-| `spec.py` | Task Spec 解析与 L1 准入门禁：模板生成/校验/Plan 约束注入 | spec validation result |
+| `spec.py` | Task Spec 解析与 L1 准入门禁：模板生成/校验/Plan 约束注入；Spec-Anchored 第一刀（模式解析/AC 语法/不可变快照/范围声明） | spec validation result |
+| `spec_anchor.py` | Spec-Anchored 交付门（ADR-025 Accepted）：`load_anchor_facts` 读快照/AC 证据/偏差/决议；`spec_anchor_gate` 纯函数判定；`parse_delivery_evidence` / `record_delivery_evidence` 交付身份；`check_delivery_scope` 交付前范围 diff（fail-closed，对象缺失先定向 fetch，摘要写 events.jsonl）；`acceptance_manifest_drifted` 校验冻结验收件哈希并排除 restore/advisory 结果；不消费任何供给产物 | gate result / scope result / reasons |
+| `anchor_commands.py` | Spec-Anchored 证据写入命令内核：`append_human_check`（AC 必须 human-check，commit 取冻结交付 SHA，actor 由 rbac 解析）、`append_deviation_resolution`（追加决议事件） | evidence / resolution record |
+| `requirement_decompose.py` | 需求拆解服务（Web/CLI 共用）：复杂需求 → 3-8 个功能单元 → 每单元 Task Spec（~/.agent_go/specs/）+ 可选建卡；失败显式抛错 | units / specs / cards |
 | `status.py` | Canonical 8 状态映射与 M0 任务状态判定 | canonical status |
+| `stage.py` | Ticket 阶段派生 + 结构化 attention（P2/ADR-023）：从 meta 已存事实按首匹配表派生 `person/delivery|answer|review|blocked|failed` / `working` / `idle` / `ended`（不写第二份状态）；attention `{question, source, trigger, raised_at, cleared_at}` 只增不改，clear 打时间戳不删记录 | stage label / attention |
 | `utils.py` | 共享工具：验证命令白名单/参考文档读取/commit 格式化/slugify | utility functions |
 | `assessment.py` | 语义评估假阳性数据层：事件模型/持久化/假阳性率计算 | assessment events |
 | `metadata_migration.py` | 历史任务元数据迁移工具（schema 升级/字段补齐） | migrated metadata |
 | `eval.py` | 评估分析：quality / perf / cost (per-role) / reliability / UX + eval gate | eval report |
 | `replay.py` | 执行回放时间线：从 meta/metering/results 重建可视化 | timeline (ASCII/JSON) |
 | `events.py` | TaskEvent 最小词汇 + 每任务 append-only `events.jsonl`（ADR-010 阶段 2 编排级事件真源，fail-open/线程安全） | task events |
+| `effects.py` | 持久副作用队列（P0/ADR-023，默认关）：SQLite `effects.sqlite3`，`kind+key` 幂等 upsert（seq 保序 / generation 防覆盖）、失败指数退避、dead 保留、ordered 保序阻塞；notify 接线 + run/resume 启动补投 + `effects list|drain|dead` 命令 | effect queue |
 | `responsibility_registry.py` | ENT-2 责任注册表首切片（ADR-017）：agent spawn 同步登记四元组（initiator/domain/permission_ref/escalation_path）以 `agent_spawn` 事件落 events 流 + 责任链人类终点校验（首切片 fail-open 标 `registry_missing`，ADR Accepted 后 fail-closed） | registry entries |
 | `trajectory_signals.py` | 轨迹归因信号提取（ADR-010 阶段 3）：只读消费 trajectory/*.jsonl，提取 path_violations（ISSUE-58 隔离绕过）/repeated_edits/tool_errors 等；纯函数 fail-open，不改 pass/fail 判定 | trajectory signals |
 | `agent_loop.py` | 自主 agent 循环（`--agent-loop`）：tool-use ReAct 直接 API 调用；B2 stuck 检测/no-progress 信号/explore 只读/scope advisory | loop result |
@@ -57,7 +62,7 @@
 | `web_data.py` | Web 观测 GET 数据层：17+ api_* 纯函数、任务目录/id 校验、web_audit.jsonl 审计追加 | task/metrics JSON |
 | `web_ops.py` | Web 写处置端点 mixin（WebOpsMixin）：do_POST/do_PUT/do_DELETE + run/resume/cancel/clean/review/merge/pr/confirm/notes/insight/config put | op result + audit |
 | `web_kanban.py` | Web 看板切面：api_kanban 视图 + 任务状态快照缓存 + WebKanbanMixin（建卡/拆解/导入 spec/流转/归档/审批/派发/降级建议） | kanban JSON/cards |
-| `web_handler.py` | Web 传输/鉴权/SSE：WebHandler = WebOpsMixin + BaseHTTPRequestHandler，admin/viewer 多角色守卫 + GET 路由 + SSE 事件流 | HTTP JSON/SSE |
+| `web_handler.py` | Web 传输/鉴权/SSE：WebHandler = WebOpsMixin + BaseHTTPRequestHandler；token 模式 admin/viewer，trusted_header 模式经 rbac 四角色（admin/operator/approver/viewer）+ GET 路由 + SSE 事件流 | HTTP JSON/SSE |
 | `web_frontend.py` | Web 单文件前端 SPA 模板（_SPA_HTML，无外部资源依赖） | HTML/JS |
 | `lint.py` | AST 静态检查：可疑 Python 代码模式（如循环体截断） | lint warnings |
 | `mcp_http.py` | MCP Server HTTP/SSE transport：POST /mcp + GET /mcp (SSE) + /health | HTTP response |
@@ -85,7 +90,7 @@
 | `issue_link_gitlab.py` | Problem ↔ GitLab Issue 联动（T-C2，ENT-4；与 GitHub 侧同构）：`issues.platform=gitlab` 时经 `issue_link._issue_sync_entrypoint` 分派；同一 `issues.enabled` 开关（默认关）＋默认 dry-run；幂等三动作（create/note/close，`glab issue close` 无评论旗标→先 note 后 close）＋`glab issue list`（`-O/--output json`）title 前缀去重；`issues.gitlab_project` 必填（缺失整批跳过）；glab 缺失/失败/超时一律 fail-open；脱敏/正文复用 issue_link（import 不复制） | Problem↔issue 同步（GitLab） |
 | `batch_runner.py` | 本地后台队列批量执行（roadmap §7.13 后续）：把看板当队列，按序**串行**跑 implementation/periodic 卡片（`--parallel 1`，避免本地后端/共享代理争用）；默认 dry-run，`--yes` 才启动；失败即停（`--keep-going` 可继续）；成功后卡片回流 operations；流转失败不回滚已跑任务 | 看板串行批跑 |
 | `packs.py` | 场景包内核（ENT-7/U6，`--pack` 已接线 cmd_run）：内置 `eval_suite/packs/` + 用户 `~/.agent_go/packs/`（同名用户优先）；load/validate fail-closed（verification_commands 逐条过安全白名单）+ config_overlay 深合并（CLI 覆盖优先）+ spec_template 注入准入；真实业务包留待 U6 锦标赛数据反哺 | pack.json/深合并配置 |
-| `triggers.py` | 事件触发器内核（ENT-4/C1，`triggers check` 已接线）：规则 `~/.agent_go/triggers.json` **缺省即关闭**；github_issue（gh 拉取按 number 去重）/interval（状态文件）/file_watch 三类 → kanban 公开 API 建卡（automation 默认 manual 沿用 W1 纪律）；单规则异常 fail-open，状态仅建卡成功后原子回写 | triggers_state.json/看板卡 |
+| `triggers.py` | 事件触发器内核（ENT-4/C1，`triggers check` 已接线）：规则 `~/.agent_go/triggers.json` **缺省即关闭**；github_issue（gh 拉取按 number 去重）/interval（状态文件）/file_watch 三类 → kanban 公开 API 建卡（automation 默认 manual 沿用 W1 纪律）；**accept_mode auto|observe|off（P1/ADR-023，默认 auto）**：observe 只写 `triggers_decisions.jsonl`（would_accept + 拟建卡）不建卡，off 跳过，非法值 fail-safe 落 observe；单规则异常 fail-open，状态仅建卡/记录成功后原子回写 | triggers_state.json/triggers_decisions.jsonl/看板卡 |
 | `watchdog_v2.py` | U3 watchdog v2 无进展加固**纯函数层**（ADR-019）：轮级 no-progress streak（连续 N 轮 diff_stat_hash 不变且 failure_pattern 相同 → `no_progress_confirmed`）＋ dup≥3 合成负反馈文本（点名重复命令+策略切换指示，注入 repair prompt）＋ tool_history pin（每轮验证命令 hash 列表，同命令 ≥3 次点名）；默认开、仅在有 base_commit（diff_stat_hash 可得）时激活；不终止不阻断不改状态机；旧格式 verify_state 加载 fail-open | streak/负反馈文本 |
 | `dual_verify.py` | U4 双验证（roadmap §7.16）：**事后独立复核 harness，不进执行主链路**——对已完成任务取 ADR-012 冻结验收测试（sha256 完整性校验）在独立临时环境（复制候选代码＋覆盖回冻结版测试＋剥敏感 env＋ulimit）复跑，与 meta.json 主验证结论对比（`judge != candidate`：不消费 worker 自报验证输出）；命令安全门禁复用 `utils._is_safe_verification_command`（不安全拒执留痕）；verdict：agree_pass/agree_fail/disagree_pass（假成功嫌疑）/disagree_fail（假失败嫌疑）/oracle_absent（不算失败）/blocked（不可判不冒充一致）；`summarize` 聚合 false_success_rate（U6 放行门口径）；只读 meta.json，不 import executor/pipeline | 复核报告/分歧率 |
 | `rule_set.py` | 规则集管线 P0（概念设计 rule-set-pipeline-design §7）：受限 DSL（AST 解析、禁 eval、三值 fail-open）＋清单 `~/.agent_go/rules/rules.jsonl`（frozen_sha256 校验＋promote 验证闸 holdout≥100）＋候选导入/生成（签名只收人工标签＝标签源闸①）＋历史样本离线复算报告（`holdout_sha` 可复算；`promote --report` 盖章验证）；**零 runtime 接入**（影子执行 `shadow_evaluate` 为 P1 接入点） | 规则清单/复算报告 |
@@ -111,7 +116,7 @@
 | `executor.py` | Core subtask runner: worktree create, skill load, claude spawn, verify loop |
 | `pipeline.py` | Wave scheduler, concurrency, worktree preservation/cleanup, remote push, SIGINT |
 | `subtask.py` | claude -p headless runner, git merge upstream, worker metering, difficulty env；goal watchdog（goal turn=验证循环轮数：Bash 命中 AGENT_GO_VERIFY_HINT token 交集≥2 才计数，hint 空回退全工具计数；GOAL_TIMEOUT 按难度缩放 ×1/1.5/2.5） |
-| `notify.py` | Multi-channel event notification: desktop/webhook/command, IM adapters |
+| `notify.py` | Multi-channel event notification: desktop/webhook/command, IM adapters; P0/ADR-023: `effects.enabled=true` 时先入持久队列再投（崩溃后 run/resume 补投），关闭时走原内联路径 |
 | `goal_injector.py` | /goal Stop Hook injection: .claude/settings.json + verify-goal.sh |
 | `goal_policy.py` | Goal Loop final execution policy resolver (goal-mechanism-design §3.3/§4) |
 | `spec_test.py` | Spec-to-test acceptance pipeline (ADR-012): draft → sanitize → freeze (sha256 manifest) → inject into worktree (committed before worker) → restore/replay before verify; fail-open, default off |
@@ -129,17 +134,22 @@
 | `evaluator.py` | LLM semantic evaluation + failure summary for verification loop；策略注册表（`EvalStrategy`：default/visual/chain），config `evaluator.strategy` 路由 |
 | `verify_chain.py` | AG-2 验证机械前置层（吸收 llama-defender verification_chain L1）：MechanicalGate 空/畸形 diff 零成本短路 + ChainEvalStrategy（机械闸→委托 default LLM 评估），opt-in `evaluator.strategy="chain"` |
 | `llama_contracts.py` | AG-1 llama-defender 共享契约包（叶子模块）：SignalSnapshot + EscalationDecision（任务级语义），CONTRACT_VERSION=1 对齐；漂移检测 `tools/check_llama_contracts.py` |
-| `metrics.py` | Data collection: timing/change stats, estimate_cost, aggregate_metering, trust metrics (#49 放行门：review/交付后返工率/复发可见率/盲区命中率) |
+| `metrics.py` | Data collection: timing/change stats, estimate_cost, aggregate_metering, trust metrics (#49 放行门：review/交付后返工率/复发可见率/盲区命中率), `compute_spec_mode_layers`（ADR-025 §2.8 锚定/非锚定分层指标，unknown 单列） |
 | `config.py` | Config loading, logging, API key resolution, meter_event |
 | `utils.py` | Commit formatting, slugify, shell safety, version detection, tool version probing |
-| `spec.py` | Task Spec parsing + L1 admission review (S11-P0) |
+| `spec.py` | Task Spec parsing + L1 admission review (S11-P0); Spec-Anchored slice-1 (mode/AC grammar/immutable snapshot/scope declaration) |
+| `spec_anchor.py` | Spec-Anchored delivery gate (ADR-025): anchor facts loader + pure gate + delivery evidence validation + pre-delivery scope diff |
+| `anchor_commands.py` | Spec-Anchored evidence writers: human-check AC evidence + deviation resolution events |
+| `requirement_decompose.py` | Requirement → feature units → Task Specs (+ optional kanban cards), shared by web API and CLI |
 | `delivery.py` | Task-level delivery contract (M1.2) |
 | `governance.py` | SDD traceability matrix + architecture compliance (M1.4) |
 | `deviation.py` | Spec/Architecture/acceptance deviation records: model, persistence, aggregation (M2.5) |
 | `problems.py` | Cross-task Problem entity (B4/H3): 三态+复发重开, 半衰期(stale_after_days→dormant), 葬礼(resolution_summary), 全局 ~/.agent_go/problems.jsonl upsert；「越用越聪明」数据层；C4 葬礼回写（record_resolution：重试后成功回写「模式+解法」；summarize_resolution LLM 根因级总结，knowledge.resolution_llm 开关，fail-open 降级 diffstat 级） |
 | `replan.py` | C3 局部重规划（F-VERIFY-6）：无进展触发一次 Plan 拆分建议（LLM+启发式兜底），最多一次/继承父预算/默认人工确认/不扩大任务图；AG-3 确定性决策层（`decide_escalation` 决策表 + `TaskCircuitBreaker` 熔断 + 幂等闸，agent 侧自有失败信号口径，输出 EscalationDecision 契约）；AG-4/5 reload 动作（task-context 证据包 + pin 锚点，task_context.enabled 默认关，fail-open 降级 split/retry） |
 | `knowledge.py` | C4 KnowledgeStore A/B 注入臂：从 Problem/deviation/verify_state 提取历史经验注入 repair prompt（可开关/可淘汰/knowledge_injected 埋点）；KV-cache 稳定快照（resolve_repair_knowledge，knowledge.snapshot 默认开，C4 前置修订） |
-| `status.py` | Canonical task state machine (M0-2, 8 states) |
+| `status.py` | Canonical task state machine (M0-2, 8 states); P2/ADR-023: `task_stage(meta)` derives the ticket stage via `stage.py` without mutating meta |
+| `stage.py` | Ticket stage derivation + structured attention (P2/ADR-023): first-match table `person/*` / `working` / `idle` / `ended` from stored facts; attention record `{question, source, trigger, raised_at, cleared_at}` (clear stamps, never deletes) |
+| `effects.py` | Durable side-effect queue (P0/ADR-023, default off): SQLite `effects.sqlite3`, idempotent `(kind,key)` upsert (seq order preserved, generation guards overwrite), exponential backoff, dead-letter retention, ordered-kind blocking; notify wiring + run/resume recovery + `effects` CLI |
 | `exit_codes.py` | Semantic process exit codes for CLI tools |
 | `failure.py` | Stable failure classes and policy (M0-3) |
 | `eval.py` | Quality/perf/cost (per-role)/reliability/UX analysis + eval gate ($/pass baseline + regression) |

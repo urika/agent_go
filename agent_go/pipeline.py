@@ -1055,7 +1055,7 @@ def _run_pipeline_impl(confirmed: list[dict[str, Any]], repo: Path, task_dir: Pa
 
     # M1.1 交付分支模型：汇总成功子任务 commit 到统一 delivery branch。
     # 仅当存在可用 base_commit 且仓库有效时执行；失败不阻断主流程（记录原因即可）。
-    from .delivery import apply_delivery_result, create_delivery_branch
+    from .delivery import create_delivery_branch, finalize_delivery, record_pending_evidence
     from .failure import aggregate_failure_class
     _base_commit_for_delivery = meta.get("base_commit") or ""
     _delivery_err = ""
@@ -1072,7 +1072,14 @@ def _run_pipeline_impl(confirmed: list[dict[str, Any]], repo: Path, task_dir: Pa
             meta["delivery_branch"] = ""
             meta["delivery_error"] = _delivery_err
             logger.warning(f"[delivery] delivery branch 创建失败: {_delivery_err}")
-    delivery = apply_delivery_result(meta, repo)
+    # ADR-025 §2.4：成功状态只由 finalize_delivery 写入。锚定任务先固化任务侧
+    # 交付 SHA（route=pending），范围检测与规格门在 finalize 内完成。
+    if str(meta.get("spec_mode") or "off") == "anchored" and meta.get("delivery_branch"):
+        try:
+            record_pending_evidence(meta, repo)
+        except Exception as _de:
+            logger.warning(f"[delivery] 交付证据记录失败（门将阻断）: {_de}")
+    delivery = finalize_delivery(meta, repo, task_dir=task_dir)
     meta["failure_class"] = aggregate_failure_class(
         [r.get("failure_class") for r in results_map.values()], meta
     )

@@ -35,7 +35,8 @@ mcp(args)                → MCP server (stdio / --http HTTP+SSE)
 默认仅保留 failed/blocked 子任务的 worktree 供人工审查。
 `run` 另支持 `--max-retries` / `--no-verify-block` / `--goal` / `--goal-hook` / `--semantic-eval` /
 `--accept-tests` / `--no-accept-tests` / `--agent-loop` / `--interactive` / `--step-confirm` /
-`--auto-init` / `--parallel N` / `--remote`。
+`--auto-init` / `--parallel N` / `--remote` / `--spec-mode anchored|off`（Spec-Anchored，opt-in；
+CLI 覆盖规格头，`--force` 一律 off）。
 
 ## spec.py — Task Spec 解析与 L1 准入门禁 (S11-P0)
 
@@ -47,6 +48,62 @@ parse_spec(path)                         → 解析 Task Spec Markdown → dict�
 validate_spec_constraints(spec, repo)    → 逐条检查约束（files/do_not_touch/verification/acceptance_criteria）
 build_spec_context(spec)                 → 将 Spec 约束转为 Plan prompt 注入文本
 ```
+
+Spec-Anchored 第一刀（需求 v1.4 §7，交付门不在本刀）：
+
+```
+resolve_spec_mode(cli, header, force)    → "anchored" | "off"（validate 与 run 的唯一解析）
+parse_ac_declarations(acceptance)        → (逐 AC 声明, 语法违规)；只认冒号后的行尾绑定
+write_spec_snapshot(task_dir, bytes)     → (sha256, "spec_snapshots/<hash>.md")；同哈希不得改写
+load_spec_snapshot(task_dir, meta)       → {ok, data, relpath, reason}；校验规范路径/符号链接/字节哈希
+parse_scope_declaration(§3)              → {in_scope, do_not_touch, errors}
+find_scope_violations(paths, in, out)    → 越界路径；目录按完整路径段匹配，do-not-touch 优先
+```
+
+`spec validate --spec-mode anchored|off` 与 `run --spec-mode` 共用同一解析；锚定任务
+额外检查 AC 行语法与 §3 范围声明。非锚定任务不执行这些检查（语义与历史版本一致）。
+
+```
+spec revise --task ID --spec PATH        → 写新快照并把旧哈希记入 meta.spec_revisions[]；
+                                           旧 AC 证据因哈希不符失效，状态回到待重验
+```
+
+锚定任务的 PR 正文与失败备份 `PR.md` 追加两行：`Spec: <spec_path>`、`Spec-Hash: <hash>`。
+
+## spec_anchor.py — Spec-Anchored 交付门（ADR-025 Accepted）
+
+```
+load_anchor_facts(task_dir, scope_result=None, meta=None) → AnchorFacts
+  · 唯一读快照 / ac_evidence / deviation / resolutions 的地方；不改交付状态
+spec_anchor_gate(facts)                  → (ok, reasons)：纯函数，无 I/O、无模型
+evaluate_conjunctive(base, facts)        → 原判定 ∧ 规格门；非锚定原样返回原判定
+parse_delivery_evidence(meta)            → (valid|invalid|missing, record)
+is_record_distorted(facts)               → 已成功记录缺/错 spec_hash_verified
+record_delivery_evidence(meta, ...)      → 写 delivery_evidence（route/pending|pr|merge）
+check_delivery_scope(meta, repo, ...)    → 交付前范围 diff（pass|violation|unknown）
+```
+
+约定：
+
+- `ac_evidence` 存 `<task_dir>/ac_evidence/<sub-<id>|human>.jsonl`，append-only；
+  合并顺序按 `meta.results`，`human` 最后；`evidence_id` 重复即该条无效。
+- `verification_results` 由 `meta.results[].verification_results[]` 展平；缺
+  `verification_result_id` 或 `commit_hash` 的记录不可作为 AC 证据。
+- 门不消费 Skill / 场景包 / instance 历史 / asset-supply / Wiki / jev 等供给产物。
+- `trace_status` 只读 `meta.traceability.status`；缺失按 `incomplete` fail-closed。
+
+## anchor_commands.py — Spec-Anchored 证据写入
+
+```
+spec check --task ID --ac AC-001 --note TEXT   → append_human_check：人工完成证明
+deviation resolve --task ID --deviation d1 \
+  --decision approve|modify_spec|reject|rework|superseded --note TEXT
+                                               → append_deviation_resolution：追加决议事件
+```
+
+- `actor` 只能来自 `rbac.resolve_identity`（open 模式记 `local:open`），拒绝自由填写。
+- `spec check` 的 commit 取冻结的 `delivery_evidence.delivery_commit`，不接受别的 SHA。
+- 两者只追加证据/决议，不写成功状态。
 
 ## delivery.py — 交付分支与 Accepted Delivery 判定 (M1)
 
@@ -365,7 +422,7 @@ delete_checkpoint(task_dir, sub_id)         → 删除快照
 
 ```
 TOOLS = [run_task, resume_task, inspect_task, review_task, governance_task, list_tasks, cancel_task]
-          run_task 可选参数：accept_tests（启用 spec-to-test）/ confirm_mode=web（停在 Plan 确认门等人工）
+          run_task 可选参数：spec_path（→ --spec，L1 准入 + 锚定证据）/ accept_tests / confirm_mode=web
           review_task action 扩展：acceptance（读验收状态）/ acceptance_review（提交验收草稿人审回执）
 RESOURCES = [Task List, Task Summary, Latest Plan, Metering Data, Recent Log, Review Status, Acceptance Tests]
 PROMPTS = [diagnose_failure, review_and_decide, resume_or_restart]
@@ -418,24 +475,45 @@ render_export_summary(export_result)    → 生成导出清单（final report �
 lint_for_loop_truncation(path) → 检测 for 循环体被截断（循环变量在循环外使用）
 ```
 
-## web_server.py — 只读 Web 观察平台（agent_go web）
+## web_server.py — Web 操作台（观测 + 处置，agent_go web）
+
+> 分层：`web_server` 组合/入口 · `web_handler` 传输与鉴权 · `web_ops` 写端点 ·
+> `web_kanban` 看板 · `web_data` 只读数据 · `web_frontend` 单文件 SPA。
+> 操作面详解与角色矩阵见 [operator-surfaces.md](design/operator-surfaces.md)。
 
 ```
-api_tasks()             → 遍历 AGENT_GO_DIR/task-* 读 meta.json 返回任务清单（含 metering 聚合成本）
-api_task(task_id)       → 任务详情（subtasks[] + results[]，按 subtask_id 匹配，含 agent_type_source/skills/difficulty）
-api_subtask_detail(task_id, sub_id) → 子任务验证结果/改动统计/worktree/agent prompt
-_extract_subtask_log(task_id, sub_id) → 从 execution.log 提取子任务日志段（边界正则匹配，防 sub-1/sub-10 误中）
-api_metering(task_id)   → metering.jsonl 按 role 聚合（count/cost/tokens/latency）+ 明细
-api_replay(task_id)     → 复用 replay.py _build_timeline/_collect_summary
-api_plan(task_id)       → PLAN.md + plans/v{ver}.json
-api_overview/cost/models → 全局聚合视图；api_assessment/cross_judge/bench_results/baseline → 评估数据
-api_config()            → config.json 只读展示（api_key/token 递归脱敏，短 key 全遮蔽）
-api_storage()           → 磁盘占用 Top20 + 孤儿目录检测
-WebHandler(BaseHTTPRequestHandler) → GET 路由 + Bearer token / ?token= query 鉴权 + SSE /api/events（轮询 mtime 刷新）
-serve_web(host, port, token) → ThreadingHTTPServer 启动（默认 127.0.0.1:8091）
-  ── 前端：单文件内嵌 HTML SPA（任务清单→展开任务→子任务→tab: 概览/验证/日志/计量/时间线 + 总览/成本/模型/配置/运维视图）
-  ── 前端鉴权：401 时 prompt 输入 token 存 sessionStorage，fetch 带 Authorization 头，SSE 走 ?token= query
-  ── 设计：只读全 GET、不触碰 worktree/git、无框架仅 stdlib
+观测（GET，只读）：
+api_tasks()             → 任务清单（含 metering 聚合成本）
+api_task(task_id)       → 任务详情（subtasks[] + results[]）
+api_subtask_detail / _extract_subtask_log → 子任务详情 / 日志段
+api_metering / api_replay / api_plan      → 计量 / 回放 / Plan 版本
+api_task_review / api_merge_preview / api_deviation / api_delivery_diff
+api_task_acceptance     → spec-to-test 冻结件与人审留痕（只读）
+api_task_registry / api_trajectory / api_worktree_diff
+api_overview/cost/models/bench_*/insights/audit/decisions/storage/knowledge/catalog
+api_config()            → 配置展示（api_key 递归脱敏）
+
+处置（POST/PUT/DELETE，需 admin 或对应 RBAC 权限）：
+POST /api/tasks/run | /<id>/resume | /<id>/cancel | /clean-old
+DELETE /api/tasks/<id>
+POST /api/tasks/<id>/review | /review/decision | /merge | /pr | /confirm | /notes
+PUT  /api/config        → 仅白名单字段（worker_models / local_models / goal / evaluator 等 8 项）
+POST /api/profile/{local,cloud,activate}
+POST /api/kanban/…      → 建卡/移动/归档/派发/审批/降级建议/导入 spec/拆解
+  派发：卡片 spec_path 存在且过 L1 时传 `run --spec`；否则按标题+描述派发并记 warning
+        （看板拆解生成的 Spec 常因章节过短未过 L1，避免派发必然失败的子进程）
+
+鉴权：
+  --token <ADMIN> / --viewer-token <VIEWER>；无 token = open（等同 admin，且只绑回环）
+  web.identity_mode = token（默认）| trusted_header（rbac: admin/operator/approver/viewer）
+  GET read；写操作需 admin（或 operator/approver 对应动作）；viewer 写 → 403
+
+人工门：
+  Plan 确认：pending_confirmation.json → confirmation_decision.json（2s 轮询，1800s 超时取消）
+  审查决策 / merge / PR：服务端校验任务锁与 mergeability，写 audit 与 decision_log
+
+SSE：GET /api/events?interval=5，按 meta/kanban mtime 签名变化推 refresh
+安全：默认 127.0.0.1；body ≤64KiB；任务/子任务/卡片 ID 正则校验；不触碰 worktree 内容（diff 为只读 git 查询）
 ```
 
 ## agent_loop.py — 自主 Agent 循环 (--agent-loop)
@@ -679,6 +757,18 @@ CLI：`agent_go issues sync [--yes] [--task ID] [--limit N] [--repo R] [--includ
 `agent_go run … --track-issues` 在流水线结束后同步本次任务触达的 Problem。外发正文对家目录/`.agent_go` 脱敏，
 默认不含 `evidence`；失败项不写 `issue_synced`（下次自动重试）。
 
+## requirement_decompose.py — 需求拆解服务（Web / CLI 共用）
+
+```
+decompose_requirement(requirement, *, repo="", stage="brainstorm", auto_create=False, config=None, logger=None)
+  → {units: [...], specs: [{unit, spec_path}], cards: [{unit, card_id, automation} | {unit, error}]}
+  ── LLM 拆 3-8 个功能单元 → 每单元生成 7 章节 Task Spec 到 ~/.agent_go/specs/unit-N-<slug>.md
+  ── auto_create 时建 implementation 卡片（带 spec_path；automation=auto）
+  ── 失败抛 RequirementDecomposeError（空输入 / LLM 失败 / 返回不可解析）
+CLI：agent_go kanban decompose -r TEXT | --file PATH [--repo] [--stage] [--auto-create] [--json]
+Web：POST /api/kanban/decompose（同一服务；页头「🧩 拆解需求」）
+```
+
 ## batch_runner.py — 本地后台队列批量执行（roadmap §7.13 后续）
 
 ```
@@ -687,6 +777,7 @@ select_cards(*, stage="implementation", limit=5, card_ids=None, automation="")
 run_batch(items, *, dry_run=True, keep_going=False, timeout=3600, parallel=1)
                                          → 串行执行（`agent_go --json run … --yes --parallel 1`）；成功 → 卡片流转 operations；
                                            失败默认即停（--keep-going 继续）；流转失败不回滚已跑任务
+                                         → 卡片 spec_path 存在时追加 `--spec`（与 Web dispatch 对齐；缺失只告警）
 ```
 
 CLI：`agent_go kanban batch [--stage C] [--cards c1,c2] [--limit N] [--automation auto|manual|review] [--yes] [--keep-going] [--timeout S] [--json]`（默认 dry-run）。

@@ -511,7 +511,7 @@ OpenClaw 路径同理（其 plugin SDK / MCP 工具接入等价），渠道渲�
 | **M6** | HTTP/SSE transport（`mcp_http.py`：POST /mcp + GET /mcp SSE + GET /health，`AGENT_GO_MCP_HTTP_TOKEN` Bearer 鉴权） | M1 | ✅ 已实现 |
 
 **验收标准**（当前状态）：
-- 宿主 tools/list 可见 **6 个** agent_go 工具（`run_task` / `resume_task` / `inspect_task` / `review_task` / `list_tasks` / `cancel_task`）；
+- 宿主 tools/list 可见 **7 个** agent_go 工具（`run_task` / `resume_task` / `inspect_task` / `review_task` / `governance_task` / `list_tasks` / `cancel_task`）；
 - 从 Hermes 对话发起 run_task → 轮询 inspect_task → review_task analyze 全链路返回结构化结果；
 - allowlist 外 repo 调用被 fail-closed 拒绝；
 - server 崩溃不杀死已 detachment 的 agent_go 任务（可用 resume_task 续上）。

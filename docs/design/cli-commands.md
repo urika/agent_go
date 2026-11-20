@@ -111,7 +111,9 @@ agent_go eval bench --timeout-margin 1.5            # B2 复测前置②：动�
 agent_go merge <task-id> --strategy ff-only          # D2：交付 merge 策略（默认取 config.delivery.merge_strategy，兜底 no-ff＝现状；ff-only 不可快进即中止）
 agent_go issues sync                                 # M5 后续：Problem→GitHub issue 同步（默认 dry-run 预览；--yes 才创建/评论/关闭；--limit/--task/--include-evidence）
 agent_go run <repo> '<task>' --track-issues          # 单次运行开启 issue 联动（只同步本次任务触达的 Problem；默认关）
-agent_go kanban batch --limit 3                      # §7.13：本地后台队列串行批跑 implementation 列卡片（默认 dry-run；--yes 启动；--cards/--automation/--keep-going）
+agent_go kanban decompose -r '做一个用户中心系统' --repo <repo> [--stage brainstorm] [--auto-create] [--json]
+agent_go kanban decompose --file requirements.md --auto-create
+agent_go kanban batch --limit 3                      # §7.13：本地后台队列串行批跑 implementation 列卡片（默认 dry-run；--yes 启动；--cards/--automation/--keep-going；卡片 spec_path 会作为 --spec 传入）
 agent_go eval baseline --candidate-models M1,M2    # 对照基线：claude -p 裸跑（不走 harness）
 agent_go eval models --results eval_suite/results.jsonl
 agent_go eval cost-baseline --results eval_suite/results_v3.jsonl,eval_suite/results_v4_calib.jsonl
@@ -158,7 +160,17 @@ agent_go clean --fixture-worktrees    # 只清理 eval_suite/fixtures/ 下失效
 # Web 操作台（观测 + 处置：任务启动/恢复/取消/清理/审批/合并/PR + 验收测试人审与观测（spec-to-test）
 #            + 配置中心 local⇄cloud + 健康检查 + 🗂 看板任务管理）
 agent_go web --host 127.0.0.1 --port 8091   # 打开 http://127.0.0.1:8091
-agent_go web --token xxx                     # 可选 Bearer token 鉴权
+agent_go web --token xxx                     # admin Bearer token
+agent_go web --viewer-token yyy              # viewer 只读 token（写操作 403）
+
+# Spec（含 Spec-Anchored 证据与修订）
+agent_go spec validate <spec> <repo> --spec-mode anchored  # 锚定准入（AC 语法 + in-scope）
+agent_go spec check --task <id> --ac AC-001 --note "…"     # 写人工完成证明（commit 取冻结交付 SHA）
+agent_go spec revise --task <id> --spec <new-spec>         # 新快照，旧证据失效、状态回到待重验
+
+# 偏差决议（追加事件；同一偏差取最后一条）
+agent_go deviation resolve --task <id> --deviation <dev-id> \
+  --decision approve|modify_spec|reject|rework|superseded --note "…"
 
 # 规则集管线（rule_set.py 桥接为一等子命令组）
 agent_go rules list [--json]                 # 列出全部规则
