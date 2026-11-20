@@ -4,7 +4,7 @@
 >
 > **文档分层**：本文是 As-Built 技术架构；功能流程见 [design/functional-architecture.md](design/functional-architecture.md)，交付边界见 [design/delivery-design.md](design/delivery-design.md)，验证见 [design/verification-design.md](design/verification-design.md)，模块目录见 [design/module-catalog.md](design/module-catalog.md)，系统 ADR 见 [design/adr/](design/adr/)。
 
-> **当前基线（2026-08-08）**：产品成功以 Accepted Delivery 为边界；commit、verification、delivery 三层状态分离；Bench 按 suite 和 source batch 治理。本文中的历史 S 编号仅用于代码演进追溯，不代表当前 roadmap 阶段。
+> **当前基线（2026-08-08，功能边界 2026-11-20 另见功能架构）**：产品成功以 Accepted Delivery 为边界；commit、verification、delivery 三层状态分离；Bench 按 suite 和 source batch 治理。本文中的历史 S 编号仅用于代码演进追溯，不代表当前 roadmap 阶段。记忆、资产供给、规则和 jev 的功能权限见 [design/functional-architecture.md](design/functional-architecture.md)；那些目标态组件尚未进入下面的 As-Built 数据流。
 
 ## 一句话
 
@@ -318,7 +318,7 @@ agent_go/bench.py（编排器，不 import pipeline/executor）
 
 ### S10 三平面与角色-知识同址架构（2026-10-26 review，proposed 叠加层）
 
-> 用两个不变量重读现有架构（依据：[企业落地审计 2026-10-26](in/enterprise-landing-audit-20261026.md) + 多智能体组织讨论稿；需求侧见 PRD §4.11 F-ENT 组、roadmap §7.17）。本节是 review 与目标态叠加，不改变既有 As-Built 结构；S 编号延续。
+> 用两个不变量重读现有架构（依据：[企业落地审计 2026-10-26](in/enterprise-landing-audit-20261026.md) + 多智能体组织讨论稿；需求侧见 PRD §4.11 F-ENT 组、roadmap §7.17）。本节是 review 与目标态叠加，不改变既有 As-Built 结构；S 编号延续。2026-11-20 起，记忆分类、注入权限和决策分层以功能架构第 4–5 节为准；本节三平面不变量仍然有效。
 
 **不变量 1（三平面分离）**：协调平面（可涌现，mesh）｜工件平面（单一事实源）｜问责平面（必须设计，tree，责任链终止于人）。
 **不变量 2（三元同址）**：角色 = 知识容器 × 决策权 × 责任登记，三条流必须在同一节点对齐——知识与决策权同址（"两次消息以内拿到"）、决策与责任同址（额度+升级路径）、供给与登记同步（spawn 时一起建立）。

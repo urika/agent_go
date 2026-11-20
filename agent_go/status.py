@@ -82,3 +82,13 @@ def task_status(meta: dict[str, Any]) -> str:
     if not meta.get("status_schema_version"):
         return raw if raw else "unknown"
     return normalize_task_status(raw, meta)
+
+
+def task_stage(meta: dict[str, Any]) -> str:
+    """Derive the ticket stage (P2/ADR-023) from stored facts, without mutating meta.
+
+    Returns one of ``person/*``, ``working``, ``idle`` or ``ended`` — see stage.compute_stage
+    for the first-match table.
+    """
+    from .stage import stage_label
+    return stage_label(meta)

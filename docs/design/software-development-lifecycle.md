@@ -8,7 +8,7 @@
 >
 > **日期**：2026-08-01
 >
-> **当前基线（2026-08-08）**：实际流程和验收状态以 `functional-architecture.md`、`delivery-design.md`、`verification-design.md` 及 M0 清单为准；本文保留为上下游生命周期说明。
+> **当前基线（2026-11-20）**：上下游阶段划分仍以本文为准。执行层的记忆、资产供给和决策权限以 [functional-architecture.md](functional-architecture.md) 为准；交付判定以 `delivery-design.md` 为准，验证以 `verification-design.md` 为准。本文不把目标态写成已实现能力。
 
 ---
 
@@ -44,6 +44,8 @@ Bug 报告         影响分析           依赖排序            提交+推送 
                                         │
                                agent_go Plan → Decompose → Execute → Verify → PR
 ```
+
+Phase 0–2 的权威产物是 PRD、架构决策和 Task Spec。archmeta 的 ABB / SBB、Wiki 经验和评测投影只作为 Phase 3 的可选参考，不替代 Task Spec，也不获得目标仓库的决策权。规则和 jev 同样不能代替 Phase 4 的人工 merge。Spec-Anchored、上下文包记录和运行时规则 / jev 门是目标态，落地状态见功能架构第 9 节。
 
 ---
 

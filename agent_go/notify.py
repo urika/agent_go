@@ -9,6 +9,7 @@
 - 通知任何失败不得影响管线，全部 catch 后留痕
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from . import effects
 from .config import log_event
 from .metrics import aggregate_metering
 
@@ -349,8 +351,42 @@ def _send_command(payload: dict[str, Any], channel: dict[str, Any], timeout: int
 # 入口
 # ═══════════════════════════════════════════════════════════════
 
+def _notify_key(event: str, context: dict[str, Any]) -> str:
+    """内容幂等键：同一事件+同一上下文在崩溃窗口内只投一次。"""
+    body = json.dumps({"event": event, "context": context}, ensure_ascii=False,
+                      sort_keys=True, default=str)
+    return f"{event}:{hashlib.sha1(body.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _handle_notify_effect(payload: dict[str, Any], config: dict[str, Any]) -> None:
+    """effect 处理器：payload 里是原始 event/context，重放走同一条内联投递路径。"""
+    event = str(payload.get("event") or "")
+    context = payload.get("context")
+    if not event or not isinstance(context, dict):
+        return
+    _deliver_event(event, context, config)
+
+
 def notify_event(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
-    """派发通知事件。任何通道失败都不影响调用方。"""
+    """派发通知事件。任何通道失败都不影响调用方。
+
+    P0（ADR-023）：`effects.enabled=true` 时先入持久队列再投；投递成功才出队，
+    崩溃后由 run/resume 或 `agent_go effects drain` 补投。关闭时走原内联路径。
+    """
+    if effects.enabled(config):
+        try:
+            effects.enqueue("notify", _notify_key(event, context),
+                            {"event": event, "context": context}, config=config)
+        except Exception as exc:  # noqa: BLE001 — 入队失败退回内联，绝不丢通知
+            logger.warning("通知入队失败，退回内联投递: %s", exc)
+        else:
+            effects.drain(config=config)
+            return
+    _deliver_event(event, context, config)
+
+
+def _deliver_event(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
+    """内联投递（原 notify_event 主体；effect 处理器复用此函数）。"""
     if event not in EVENTS:
         logger.debug(f"未知通知事件: {event}")
         return
@@ -381,3 +417,7 @@ def notify_event(event: str, context: dict[str, Any], config: dict[str, Any]) ->
         except Exception as e:
             # 故障隔离：通知失败绝不阻断管线
             log_event(logger, "notify_error", {"type": channel.get("type", "?"), "error": str(e)[:200]})
+
+
+# effects 懒加载处理器：drain 时若 kind=notify 且未注册，会 import 本模块触发注册。
+effects.register("notify", _handle_notify_effect)

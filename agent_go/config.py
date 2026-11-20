@@ -156,6 +156,16 @@ DEFAULT_CONFIG = {
     "delivery": {
         "merge_strategy": "no-ff",
     },
+    # P0（ADR-023）：持久副作用队列。默认关＝通知等外部动作走原内联路径，行为逐字不变；
+    # 开启后外部动作先写 ~/.agent_go/effects.sqlite3（kind+key 幂等、失败指数退避），
+    # 崩溃后由下一次 run/resume 或 `agent_go effects drain` 补投。
+    "effects": {
+        "enabled": False,               # 总开关（默认关）
+        "max_attempts": 5,              # 单条副作用最大尝试次数（用尽置 dead，保留记录）
+        "base_backoff_seconds": 2,      # 首次退避（秒），此后翻倍
+        "max_backoff_seconds": 300,     # 单次退避上限（秒）
+        "db_path": "",                  # 空＝~/.agent_go/effects.sqlite3；可指到独立盘
+    },
     "issues": {
         "enabled": False,          # 总开关（run --track-issues 可对单次运行开启）
         "include_evidence": False,  # issue 正文是否带本地 evidence（默认不 외发原始输出）

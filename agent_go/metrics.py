@@ -8,6 +8,7 @@ __all__ = [
     "collect_merge_result", "extract_usage",
     "estimate_cost", "DEFAULT_PRICING", "aggregate_metering",
     "compute_frozen_metrics", "is_valid_metric_task",
+    "compute_spec_mode_layers",
     "aggregate_failure_classes", "local_tco_usd",
     "compute_trust_metrics", "compute_blind_spot_hit_rate",
     "compute_post_delivery_rework", "compute_acceptance_metrics",
@@ -68,6 +69,53 @@ def is_valid_metric_task(record: dict[str, Any]) -> bool:
     return record.get("failure_class") not in {
         "budget_abort", "infrastructure_failure", "user_cancelled", "system_error",
     }
+
+
+def _spec_mode_layer(record: dict[str, Any]) -> str:
+    """ADR-025 §2.8：按 `spec_mode` 分层，缺失/未知值一律归入非锚定层。"""
+    return "anchored" if str(record.get("spec_mode") or "off") == "anchored" else "off"
+
+
+def _anchor_gate_unknown(record: dict[str, Any]) -> bool:
+    """门是否因 `unknown` 阻断（证据无法判定，既非成功也不是模型能力失败）。
+
+    `finalize_delivery` 把门原因写入 `anchor_gate_reasons`；范围/交付证据类原因
+    以 `scope_unknown`、`delivery_evidence_*` 表示。记录缺失时按非 unknown 处理，
+    避免把旧数据整批算成 unknown。
+    """
+    reasons = record.get("anchor_gate_reasons")
+    if not isinstance(reasons, list):
+        return False
+    for reason in reasons:
+        text = str(reason or "")
+        if text == "scope_unknown" or text.startswith("delivery_evidence_"):
+            return True
+    return False
+
+
+def compute_spec_mode_layers(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """锚定 / 非锚定分层指标（ADR-025 §2.8 判定口径，不是建议）。
+
+    分母各自独立：任何汇总数必须同时给出两层与各自 n，禁止跨层合并成一个比率。
+    `unknown` 单列在 `anchor_evidence_unknown`，不计入成功，也不计入模型能力失败。
+    """
+    layers: dict[str, dict[str, Any]] = {}
+    for layer in ("anchored", "off"):
+        subset = [r for r in records if is_valid_metric_task(r) and _spec_mode_layer(r) == layer]
+        accepted = sum(1 for r in subset if r.get("accepted_delivery") is True)
+        unknown = sum(1 for r in subset if _anchor_gate_unknown(r))
+        cost = sum(float(r.get("total_cost_usd") or 0.0) for r in subset)
+        layers[layer] = {
+            "n": len(subset),
+            "accepted_delivery_count": accepted,
+            # 分母为 0 时给 None：没有观测不等于 0%
+            "accepted_delivery_rate": round(accepted / len(subset), 6) if subset else None,
+            "anchor_evidence_unknown": unknown,
+            "cost_usd": round(cost, 6),
+            "cost_per_accepted_delivery_usd": round(cost / accepted, 6) if accepted else None,
+        }
+    layers["_note"] = "分层不可合并；n<10 只标注样本不足，不给趋势结论（ADR-025 §2.8 第 7 条）"
+    return layers
 
 
 def compute_frozen_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:

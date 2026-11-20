@@ -114,12 +114,16 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 - 失败阻断、状态恢复和人工审查。
 - 成本控制、模型路由和结构化计量。
 - CLI、JSON 和 MCP 调用接口。
+- 需求入口的结构化输入（单任务 Task Spec）与需求拆解（需求文本 → 3–8 个功能单元 → 各自 Task Spec → 看板卡片）。**边界**：拆解出的 Spec 需人工补齐至通过 L1；多卡片之间当前无依赖编排，顺序由人排。补齐计划见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)。
 
 ### 3.2 当前不在承诺范围
 
 > 能力边界的完整分层声明（支持什么类型的软件开发：三梯队+边界三项检查+量化口径）见 [agent-go-dev-entity-capability-assessment-20261027.md](design/agent-go-dev-entity-capability-assessment-20261027.md)——本节为其"第三梯队（不支持）"的产品契约视图。
 
 - 需求管理、排期、人员分工和项目管理。
+- 产品级需求输入的无人化承诺：PRD → 多层 epic → 任务树的自动分解，以及需求拆解产物不经人工
+  即可通过 L1 的「Spec 质量保证」。当前只承诺单层拆解 + 质量分级（fail 进人工队列），
+  见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)。
 - 自动替代产品经理或架构师的决策。
 - 完整 IDE、Desktop、Mobile 或 Web 开发环境。
 - 自动保证复杂任务的最佳架构方案。
@@ -129,6 +133,25 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 - 在没有真实场景和指标证据时扩展新集成。
 
 ## 4. 功能需求
+
+### 4.0 需求入口（F-REQ 组，proposed 2026-11-20）
+
+需求进入系统这一段目前有三个能力：单任务 Task Spec（`run --spec`，L1 准入）、需求拆解
+（需求文本 → 3–8 个功能单元 → 各自 Spec → 看板卡片）、卡片派发（`--spec` 进入执行）。
+三者已落地，但**拆解产物的质量与多卡依赖顺序没有保障**。
+
+需求、能力、验收与开发拆分见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)：
+
+| ID | 能力 | 状态 |
+|---|---|---|
+| F-REQ-1 | Spec 质量保障：生成时注入仓库事实与 L1 门槛、有界修复一次、四级质量分级（pass/warn/fail/generated_failed）、fail 进人工队列不进自动建卡 | proposed |
+| F-REQ-2 | 派发闸门：派发前用当前 Spec 文件重算 L1，不吃生成时的旧结论 | proposed |
+| F-REQ-3 | 卡片依赖：`depends_on` 可声明、可校验（存在性/自依赖/环） | proposed |
+| F-REQ-4 | 依赖编排：按拓扑波次执行，依赖满足只看上游任务的 `accepted_delivery`，上游失败级联阻断下游 | proposed |
+| F-REQ-5 | 串行安全基线：同一 repo 严格串行，跨 repo 才允许并行 | proposed |
+
+**边界**：不做 PRD → 多层 epic 的自动分解；不做 Spec-as-Source；不引入跨任务工作区共享。
+开工前须按规格 §8 补 ADR（卡片数据契约变更）。
 
 ### 4.1 任务规划与拆解
 

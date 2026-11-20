@@ -279,6 +279,9 @@ def draft_acceptance(
             "不要原样重复上一轮的文件内容：\n" + str(feedback))
     if repo_hint:
         user_parts.append(f"## 仓库上下文\n{repo_hint}")
+    if feedback:
+        user_parts.append(
+            "## 上一轮质量反馈（请修正以下问题后重新生成）\n" + feedback)
     user_parts.append("请输出 JSON。")
     messages = [
         {"role": "system", "content": prompt},

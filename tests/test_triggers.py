@@ -253,3 +253,66 @@ class TestFailOpen:
     def test_missing_name_no_crash(self, trig_env):
         _write_rules(trig_env, [{"type": "interval", "match": {"every_minutes": 1}, "card": {}}])
         assert tg.check_once(now=T0) == []
+
+
+class TestAcceptMode:
+    """P1/ADR-023 放权三档：auto（默认）/ observe（只记决策）/ off（跳过）。"""
+
+    def _decisions(self, adir: Path) -> list:
+        path = adir / "triggers_decisions.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+
+    def test_observe_records_without_card(self, trig_env):
+        rule = _interval_rule()
+        rule["accept_mode"] = "observe"
+        _write_rules(trig_env, [rule])
+        actions = tg.check_once(now=T0)
+        assert len(actions) == 1
+        a = actions[0]
+        assert a["accept_mode"] == "observe" and "kanban_card" not in a
+        assert a["would_accept"]["title"] == "[tick] 定时触发"
+        assert kb.load_board().get("cards") == []          # 不建卡
+        decisions = self._decisions(trig_env)
+        assert len(decisions) == 1
+        assert decisions[0]["outcome"] == "would_accept"
+        assert decisions[0]["dedup_key"] == a["dedup_key"]
+        # 状态照常推进：同轮再跑不重复记录
+        assert tg.check_once(now=T0) == []
+
+    def test_switch_to_auto_does_not_replay_history(self, trig_env):
+        rule = _interval_rule()
+        rule["accept_mode"] = "observe"
+        _write_rules(trig_env, [rule])
+        tg.check_once(now=T0)
+        rule["accept_mode"] = "auto"
+        _write_rules(trig_env, [rule])
+        assert tg.check_once(now=T0) == []                  # observe 已推进去重状态
+        actions = tg.check_once(now=T0 + timedelta(minutes=30))
+        assert actions and actions[0]["accept_mode"] == "auto"
+
+    def test_off_skips_rule(self, trig_env):
+        rule = _interval_rule()
+        rule["accept_mode"] = "off"
+        _write_rules(trig_env, [rule])
+        assert tg.check_once(now=T0) == []
+        assert self._decisions(trig_env) == []
+        assert not (trig_env / "triggers_state.json").exists()
+
+    def test_invalid_mode_falls_back_to_observe(self, trig_env):
+        rule = _interval_rule()
+        rule["accept_mode"] = "definitely-not-a-mode"
+        _write_rules(trig_env, [rule])
+        actions = tg.check_once(now=T0)
+        assert actions and actions[0]["accept_mode"] == "observe"
+        assert kb.load_board().get("cards") == []
+
+    def test_auto_records_accepted_decision(self, trig_env):
+        _write_rules(trig_env, [_interval_rule()])
+        actions = tg.check_once(now=T0)
+        assert actions[0]["accept_mode"] == "auto"
+        decisions = self._decisions(trig_env)
+        assert decisions and decisions[0]["outcome"] == "accepted"
+        assert decisions[0]["kanban_card"] == actions[0]["kanban_card"]["id"]

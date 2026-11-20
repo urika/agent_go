@@ -48,6 +48,11 @@ def validate_record(record: Any) -> list[str]:
     for field in ("spec_compliance", "architecture_compliance"):
         if field in record and record[field] is not None and not isinstance(record[field], bool):
             errors.append(f"{field} must be boolean or null")
+    # ADR-025 §2.8：分层键与门原因（可选字段，旧记录无此二项仍有效）。
+    if "spec_mode" in record and record["spec_mode"] not in {"anchored", "off"}:
+        errors.append("spec_mode must be anchored or off")
+    if "anchor_gate_reasons" in record and not isinstance(record["anchor_gate_reasons"], list):
+        errors.append("anchor_gate_reasons must be a list")
     for field in ("total_cost_usd", "elapsed_sec"):
         if field in record and (not _is_number(record[field]) or record[field] < 0):
             errors.append(f"{field} must be a non-negative number")

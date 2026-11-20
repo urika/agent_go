@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from .status import task_status, normalize_task_status
+from .status import task_status, normalize_task_status, task_stage
+from .stage import current_attention
 from .metrics import _load_attributions
 from .profiles import ProfileError, health_check, list_profiles
 from .task_runner import task_runner
@@ -119,6 +120,9 @@ def api_tasks(include_legacy: bool = False) -> list[dict]:
             "task": meta.get("task", ""),
             # 归档视图：legacy 状态归一化展示（completed→DELIVERY_READY 等），复用筛选/颜色
             "status": normalize_task_status(meta.get("status"), meta) if include_legacy else task_status(meta),
+            # P2/ADR-023：由已存事实派生（person/* | working | idle | ended）＋是否有待答问题
+            "stage": task_stage(meta),
+            "needs_attention": current_attention(meta) is not None,
             "repo": meta.get("repo", ""),
             "subtask_count": len(meta.get("subtasks", []) or []),
             "completed": sum(1 for r in results if r.get("status") == "completed"),

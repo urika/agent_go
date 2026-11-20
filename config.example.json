@@ -107,6 +107,14 @@
     "_comment": "交付 merge 策略（D2/B1）：no-ff＝产生 merge commit（默认、现状）；ff-only＝不可快进即中止",
     "merge_strategy": "no-ff"
   },
+  "effects": {
+    "_comment": "P0/ADR-023 持久副作用队列：默认关＝通知等外部动作走原内联路径。开启后先落 ~/.agent_go/effects.sqlite3（kind+key 幂等、失败指数退避），崩溃后由下一次 run/resume 或 agent_go effects drain 补投",
+    "enabled": false,
+    "max_attempts": 5,
+    "base_backoff_seconds": 2,
+    "max_backoff_seconds": 300,
+    "db_path": ""
+  },
   "issues": {
     "_comment": "Problem ↔ Issue 联动（A6 默认关；run --track-issues 或 agent_go issues sync --yes 才外发）。platform: github（默认）|gitlab；gitlab_project 仅 platform=gitlab 时需要（如 \"group/repo\"，缺失则整批跳过并告警）",
     "enabled": false,

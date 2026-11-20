@@ -10,7 +10,7 @@ from typing import Any
 
 from .bench_schema import validate_results_file, BENCH_SCHEMA_VERSION
 from .config import CONFIG_PATH, DEFAULT_CONFIG
-from .metrics import compute_frozen_metrics
+from .metrics import compute_frozen_metrics, compute_spec_mode_layers
 
 
 METRIC_FREEZE_VERSION = 1
@@ -109,6 +109,10 @@ def build_metric_freeze_report(
         },
         "metrics": compute_frozen_metrics(ordinary),
         "stress_metrics": compute_frozen_metrics(stress),
+        # ADR-025 §2.8：锚定 / 非锚定必须分层给数；`metrics` 保留为兼容汇总，
+        # 但任何对外趋势结论只能来自这里，且 n<10 时标注样本不足。
+        "spec_mode_layers": compute_spec_mode_layers(ordinary),
+        "stress_spec_mode_layers": compute_spec_mode_layers(stress),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 

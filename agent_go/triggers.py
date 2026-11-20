@@ -15,6 +15,12 @@
     以便下轮重试（代价：部分建卡成功后异常时，同轮已建卡片可能下轮重复，见 fail-open 取舍）。
   - 卡片创建走 kanban 公开 API（create_card + update_card），不直写 kanban.json；
     automation 默认 "manual"（人工确认计划——沿用看板 W1 纪律）。
+  - 放权三档（P1/ADR-023，对齐 dsh-superagent 的 accept mode）：
+      auto（默认，向后兼容）＝建卡并派发；
+      observe＝评估并写决策日志 ~/.agent_go/triggers_decisions.jsonl（would_accept +
+              拟建卡片），**不建卡、不派发**；状态照常推进（切换 auto 后不补做历史事件）；
+      off＝跳过该规则（不评估、不记日志、不推进状态）。
+    非法取值 fail-safe 落 observe + warning（最安全：只记录不动作）。
   - fail-open：任何单条规则异常只 warning 不中断其余规则（与其他增强模块同级容错）。
 
 规则 schema（triggers.json）：
@@ -22,6 +28,7 @@
       "name": "weekly-report",             # 唯一标识（去重状态键；重名规则互相覆盖状态）
       "type": "github_issue|interval|file_watch",
       "enabled": true,                     # false 跳过（缺省视为启用）
+      "accept_mode": "auto|observe|off",   # 默认 auto；observe 只记决策日志不建卡
       "match": {...按类型...},             # github_issue: {repo, label?} / interval: {every_minutes}
                                            # file_watch: {dir, glob?}
       "kanban_column": "brainstorm",       # kanban STAGES 之一，默认 brainstorm
@@ -49,6 +56,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_COLUMN = "brainstorm"
 DEFAULT_CARD_TYPE = "discussion"
 DEFAULT_AUTOMATION = "manual"  # W1 纪律：触发器建卡默认人工确认，不自动派发
+DEFAULT_ACCEPT_MODE = "auto"   # P1：默认保持既有行为（建卡+派发）
+ACCEPT_MODES = ("auto", "observe", "off")
 
 _GH_TIMEOUT = 30        # gh issue list 超时（秒）
 _ISSUE_LIMIT = 100      # 单轮最多拉取的 issue 数
@@ -71,6 +80,33 @@ def rules_path() -> Path:
 def state_path() -> Path:
     """去重状态文件路径。"""
     return AGENT_GO_DIR / "triggers_state.json"
+
+
+def decisions_path() -> Path:
+    """决策日志路径（P1）：每轮每个事件的 accept/observe 判定，append-only。"""
+    return AGENT_GO_DIR / "triggers_decisions.jsonl"
+
+
+def _record_decision(record: dict) -> None:
+    """追加一条决策记录（fail-open：写失败只 warning，不影响触发器）。"""
+    try:
+        path = decisions_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"ts": int(datetime.now().timestamp() * 1000), **record}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    except OSError as e:
+        logger.warning("triggers_decisions.jsonl 写入失败（忽略）: %s", e)
+
+
+def _accept_mode(rule: dict) -> str:
+    """解析规则放权档位；非法值 fail-safe 落 observe（只记录不动作）。"""
+    raw = str(rule.get("accept_mode") or DEFAULT_ACCEPT_MODE).strip().lower()
+    if raw in ACCEPT_MODES:
+        return raw
+    logger.warning("触发器 %r 的 accept_mode 非法（%r），按 observe 处理",
+                   rule.get("name"), raw)
+    return "observe"
 
 
 def load_rules() -> List[dict]:
@@ -130,6 +166,21 @@ def _create_card(rule: dict, title: str, description: str) -> dict:
     if automation != card.get("automation"):
         card = kanban.update_card(card["id"], automation=automation)
     return card
+
+
+def _proposal(rule: dict, title: str, description: str) -> dict:
+    """observe 模式拟建卡片（与 _create_card 同参数，但不落库）——供人审阅。"""
+    cfg = rule.get("card")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    return {
+        "title": f"{cfg.get('title_prefix') or ''}{title}",
+        "type": str(cfg.get("card_type") or DEFAULT_CARD_TYPE),
+        "stage": str(rule.get("kanban_column") or DEFAULT_COLUMN),
+        "repo": str(cfg.get("repo") or ""),
+        "automation": str(cfg.get("automation") or DEFAULT_AUTOMATION),
+        "description": description,
+    }
 
 
 # ── 各类型评估器：返回 (事件列表, 状态回写)；状态回写由 check_once 在建卡成功后落盘 ──
@@ -247,9 +298,10 @@ _EVALUATORS = {
 
 
 def check_once(now: Optional[datetime] = None) -> List[dict]:
-    """单次检查全部启用的触发器，为每个到点事件建一张看板卡片。
+    """单次检查全部启用的触发器，按 accept_mode 建卡或只记决策。
 
-    返回动作列表，每条 {"trigger", "kanban_card", "dedup_key"}。
+    返回动作列表：auto 为 {"trigger", "dedup_key", "accept_mode", "kanban_card"}；
+    observe 为 {"trigger", "dedup_key", "accept_mode", "would_accept"}。
     规则文件不存在 → []（功能整体关闭，无人值守默认安全）。
     单条规则异常只 warning 不中断其余规则（fail-open）；该规则状态不回写，下轮可重试。
     """
@@ -266,17 +318,32 @@ def check_once(now: Optional[datetime] = None) -> List[dict]:
                 raise ValueError("触发器缺 name")
             if rule.get("enabled") is False:
                 continue
+            mode = _accept_mode(rule)
+            if mode == "off":
+                continue
             evaluator = _EVALUATORS.get(str(rule.get("type") or ""))
             if evaluator is None:
                 raise ValueError(f"未知触发器类型: {rule.get('type')!r}")
             events, state_update = evaluator(rule, rule.get("match") or {}, state, now)
             for dedup_key, title, description in events:
+                if mode == "observe":
+                    proposal = _proposal(rule, title, description)
+                    _record_decision({"trigger": name, "dedup_key": dedup_key,
+                                      "mode": "observe", "outcome": "would_accept",
+                                      "card": proposal})
+                    actions.append({"trigger": name, "dedup_key": dedup_key,
+                                    "accept_mode": "observe", "would_accept": proposal})
+                    continue
                 card = _create_card(rule, title, description)
-                actions.append({"trigger": name, "kanban_card": card, "dedup_key": dedup_key})
+                _record_decision({"trigger": name, "dedup_key": dedup_key,
+                                  "mode": "auto", "outcome": "accepted",
+                                  "kanban_card": card.get("id")})
+                actions.append({"trigger": name, "dedup_key": dedup_key,
+                                "accept_mode": "auto", "kanban_card": card})
             if state_update is not None:
                 category, key, value = state_update
                 state.setdefault(category, {})[key] = value
-                _save_state(state)  # 建卡全部成功才落盘（建卡异常走 except 不落盘）
+                _save_state(state)  # 建卡/记录全部成功才落盘（异常走 except 不落盘）
         except Exception as e:  # noqa: BLE001 — fail-open：单条规则异常只告警
             logger.warning("触发器 %r 检查失败（跳过）: %s", name or rule.get("type"), e)
     return actions

@@ -529,6 +529,29 @@ C4 KnowledgeStore：修复重试时向 repair prompt 注入跨任务历史经验
 
 ---
 
+## 21b. `effects`（持久副作用队列，P0/ADR-023，默认关）
+
+外部副作用（当前接线：通知）先写 `~/.agent_go/effects.sqlite3`，执行成功才出队；
+崩溃后由下一次 `run` / `resume` 启动或 `agent_go effects drain` 补投。
+`(kind, key)` 唯一：同一 key 重复入队只更新 payload（`generation+1`）并保留队列位置，
+因此"入队成功但进程被杀"不会重复发送。默认关时零 IO、行为逐字不变。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `false` | 总开关。关闭＝通知走原内联路径（与历史行为一致） |
+| `max_attempts` | int | `5` | 单条副作用最大尝试次数；用尽置 `dead`（保留记录供排障，不再重试） |
+| `base_backoff_seconds` | number | `2` | 首次失败退避秒数，此后 `base × 2^(n-1)` |
+| `max_backoff_seconds` | number | `300` | 单次退避上限（秒） |
+| `db_path` | str | `""` | 空＝`~/.agent_go/effects.sqlite3`；可指到独立盘（绝对路径） |
+
+运维：`agent_go effects list`（待执行）、`agent_go effects drain [--limit N]`（立即补投）、
+`agent_go effects dead`（已放弃记录）。详见 [ADR-023](adr/ADR-023-effects-observe-stage.md)。
+
+> 触发器放权档位 `accept_mode` 属于 `~/.agent_go/triggers.json`（不是 `config.json`）：
+> `auto`（默认）/`observe`（只写 `triggers_decisions.jsonl`，不建卡）/`off`；非法值 fail-safe 落 `observe`。
+
+---
+
 ## 21c. `asset_supply`（跨仓资产供给参考，ADR-024 / I-7，默认关）
 
 swe-eval 按 D9 hub 文件路径约定产出三件套投影：`results/quality/wiki-export/wiki-cards.jsonl`（知识卡投影，出口三检后）、`results/quality/typology.json`（`typology/v1`）、`meta/patterns/registry.yaml`（`pattern-registry/v1`）。`enabled=true` 时 executor 在 TASK.md「实例历史卡」后注入「## 供给参考」段：实例分型提示＋`status==validated` 过程模式＋`approved ∧ 非 stale ∧ facet 匹配`的知识卡指针（**卡正文不跨仓**）。facet 由 Spec 顶部元数据 `supply_facets: 安全, owasp-agentic-2026` 声明（未声明 = 不做 facet 过滤）。全链 fail-open（未启用/路径缺失/坏行/PyYAML 缺失 → 对应段省略，绝不阻断任务）；`enabled=false`（默认）时零 IO 零注入。详见 [ADR-024](adr/ADR-024-跨仓资产供给-asset-supply-消费.md)。
