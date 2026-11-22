@@ -782,6 +782,15 @@ run_batch(items, *, dry_run=True, keep_going=False, timeout=3600, parallel=1)
 
 CLI：`agent_go kanban batch [--stage C] [--cards c1,c2] [--limit N] [--automation auto|manual|review] [--yes] [--keep-going] [--timeout S] [--json]`（默认 dry-run）。
 
+CLI：`agent_go kanban orchestrate [--stage C] [--cards c1,c2] [--limit N] [--yes] [--auto-merge]
+[--allow-unintegrated] [--timeout S] [--json]`（ADR-026；默认 dry-run）。
+  - 按 `depends_on` 拓扑波次执行；依赖满足用 Git 祖先检查（`kanban_deps`），不看 `accepted_delivery`。
+  - 模式 A（默认）每波结束停下，返回 `pending_merge[]`（含 `agent_go merge <id>`）；人 merge 后重跑推进下一波。
+  - 模式 B `--auto-merge`：五条件全满足才自动 merge，每次写 `decision_log`；无 `merge` 权限直接拒绝（退出码 2）。
+  - 开跑前拒绝（环/悬空/`depend_on_pending`/target 不一致）→ 整批不执行，退出码 2。
+Web：`POST /api/kanban/orchestrate`（默认 `yes=false` 只出计划；`orchestrate.lock` 互斥 → 409；
+      RBAC 复用 `run`，模式 B 额外要 `merge` → 403；响应透出 `unintegrated` 标记）。
+
 ## rule_set.py — 规则集管线 P0（离线；概念设计 rule-set-pipeline-design §7）
 
 ```

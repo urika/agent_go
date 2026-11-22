@@ -841,13 +841,25 @@ U1 可换更低成本 worker，U2/U3 减少 token/时间失控。③降低人工
 | F-REQ-1 | Spec 生成质量保障 | `proposed` | 生成时注入仓库文件清单/测试布局/L1 门槛原文/canonical 章节名（不注入文件内容，避免 N5 类供给反噬）；生成后 `validate_spec_l1` + 有界修复 1 次（禁删验收/范围/AC）；四级 `spec_status` |
 | F-REQ-2 | 建卡与派发闸门 | `proposed` | 仅 pass/warn 自动建卡，fail 进 `needs_human[]`（CLI 非 0）；派发前用当前文件重算 L1，不吃旧结论 |
 | F-REQ-3 | 卡片依赖声明 | `proposed` | `depends_on: [card_id]`，写入校验存在性/自依赖/环；旧卡片缺失即空，不回填 |
-| F-REQ-4 | 依赖编排与级联阻断 | `proposed` | 新 `kanban orchestrate`：拓扑波次 + 依赖满足只看上游 `accepted_delivery`（不看 stage）+ 上游失败下游不启动；`--require verified` 显式放宽；成环整批拒绝 |
+| F-REQ-4 | 依赖编排与级联阻断 | `proposed` | 新 `kanban orchestrate`：拓扑波次 + **依赖满足用 Git 祖先检查**（`explicit_merge_commit`/分支 tip/`pr_head_sha` 是否为 target tip 祖先；`accepted_delivery` 只作前置过滤）+ 上游失败下游不启动；`--allow-unintegrated` 为显式危险开关；成环整批拒绝 |
 | F-REQ-5 | 串行安全基线 | `proposed` | 同一 repo 严格串行（`base_commit` 取启动 HEAD，并行会冲突/丢更新）；跨 repo 才并行，默认仍串行 |
 | F-REQ-6 | `batch` 缺陷修正 | `proposed` | `--spec` 传递已于 2026-11-20 修复（需补回归锁住）；本项仅剩 `BatchItem.as_dict()` 补 `spec_path`；`batch` 的失败即停与 `--keep-going` 语义不变 |
+| F-REQ-7 | merge 委托（模式 A/B） | `proposed` | 默认模式 A：跑完一波即停，返回 `pending_merge[]` 等人工 merge（人介入 ≈ 波数−1）；模式 B `--auto-merge` 显式授权，五条件全满足才自动合并并逐次写 `decision_log` |
 
-**ADR 前置**：卡片数据契约变更（`depends_on` / `spec_status` 落盘）+「依赖满足以
-`accepted_delivery` 为判据」属数据契约与边界决策，开工前须新开 **ADR-026**（编号已预留），
-写明字段语义与失效、旧数据兼容、与 ADR-007/`kanban batch` 的关系、回滚路径。
+**ADR 前置**：**[ADR-026](design/adr/ADR-026-requirement-intake-and-dependency-orchestration.md)
+已于 2026-11-20 Accepted**，冻结卡片数据契约（`depends_on` / `spec_status`）、
+依赖满足判据（Git 祖先检查）、模式 A/B 的 merge 委托边界与回滚路径；F-REQ 组前置已满足，
+实现按附录 A 五 lane 编排。ADR-026 同时纠正了需求草稿的两处错误：`accepted_delivery`
+可因「仅创建 PR」为真、以及 `--require verified` 与「先合并后开跑」自相矛盾。
+
+**实施进度（2026-11-20）**：**L1–L5 全部完成**。L5 完整扫描发现 G1（AC-RI-001~008）
+此前整块未实现（`requirement_decompose.py` 无 L1 闭环），已按 ADR-026 §3.1 补齐
+（事实注入 / L1 闭环 / 有界修复 / 四级 spec_status / 建卡闸门）。现状：**AC-RI-001~036
+全绿（36/36）**，全量 4270 绿、ruff 零新增；真实看板 dry-run 与端到端波次判定已验证
+（[L5 验收报告](evidence/requirement-intake/L5-acceptance-20261120.md)）。
+
+**未完成项（对外口径）**：真实 LLM 全链路（拆解 → 执行 → merge）与模式 B 自动 merge
+需要在专用仓库上人工授权验证；在此之前**不得宣称「产品级需求输入已可用」**。
 
 **明确不做**：PRD → 多层 epic → 任务树的自动分解；Spec-as-Source；跨任务工作区共享或
 cherry-pick 产物传递（与 ADR-001/ADR-002 冲突）。
