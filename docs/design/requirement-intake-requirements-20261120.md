@@ -187,19 +187,31 @@ spec_status = "pass"   # 0 error, 0 warning
 
 #### 3.2.2 依赖满足的判据（CAP-RI-6）
 
-**唯一判据**（不看卡片 `stage`、不看 `automation`）：
+> **判据以 [ADR-026](adr/ADR-026-requirement-intake-and-dependency-orchestration.md) §3.2 为准。**
+> 本节早期草稿曾以 `accepted_delivery` 为判据，已作废：`accepted_delivery` 可因「仅创建了
+> PR、尚未合并」而为真，而下游 `base_commit` 取 target HEAD，取不到未合并的改动。
+
+**唯一判据 = 集成证明**（不看卡片 `stage`、不看 `automation`、不看 `accepted_delivery`）：
 
 ```text
-satisfied(card) := 存在最新关联任务 tid（card.task_ids[-1]）
-                   且 meta(tid).accepted_delivery is True
-                   且 normalize_task_status(meta) ∈ {DELIVERY_READY, ACCEPTED_DELIVERY}
+satisfied(upstream) := 上游最新 attempt 未失败
+                       且 存在可核验的 merge 事实，其 commit 是 target 当前 tip 的祖先
 ```
 
-- 为什么必须是 `accepted_delivery`：下游要基于上游**已进入 target 的**产物工作。
-  `DELIVERY_READY` 只代表验证通过，产物还在 delivery branch 上，下游取不到。
-- 提供显式放宽 `--require verified`（只看 `DELIVERY_READY`），用于「下游与会话无关、
-  只想避免明显冲突」的场景；**默认严格**。
-- 无关联任务、meta 缺失、任务失败 → 未满足，下游阻断（fail-closed，不猜）。
+证据按序取：
+
+| 上游交付形态 | 判据 |
+|---|---|
+| ADR-025 two_parent merge | `explicit_merge_commit` 是 target tip 的祖先 |
+| ADR-025 fast_forward | `explicit_merge_commit` == 上游 tip 且是 target tip 的祖先 |
+| PR 路径 | `pr_head_sha` 是 target tip 的祖先（PR marked MERGED 不单独作证据） |
+| 无 ADR-025 记录的旧任务 | `explicit_merge_commit` 或 `delivery_branch` 的 tip 是 target tip 的祖先 |
+
+- 任一 Git 查询失败 → **未满足**（fail-closed）；允许一次定向 fetch 补对象，仍失败才判未满足。
+- `accepted_delivery` 与任务状态只作**前置过滤**（排除失败/运行中），不作证明。
+- 原草稿的 `--require verified`（放宽到 `DELIVERY_READY`）**取消**：它会让下游工作在
+  缺少上游改动的基线上。改为 `--allow-unintegrated` 显式危险开关，必须写 `decision_log`
+  并在结果中标 `unintegrated`。
 
 #### 3.2.3 波次编排与级联阻断（CAP-RI-7）
 
@@ -257,13 +269,15 @@ for wave in waves:
 | RI-REQ-008 | 卡片持久化 `spec_status`；派发前用当前文件重算 L1，不吃旧结论 | CAP-RI-4 |
 | RI-REQ-009 | 卡片支持 `depends_on: [card_id]`，缺失视为无依赖，旧数据不迁移 | CAP-RI-5 |
 | RI-REQ-010 | 写入依赖时校验：id 存在、非自身、无环；失败返回 `KanbanError`（422） | CAP-RI-5 |
-| RI-REQ-011 | 依赖满足只看最新关联任务的 `meta.json`：`accepted_delivery is True` 且状态 ∈ {DELIVERY_READY, ACCEPTED_DELIVERY} | CAP-RI-6 |
-| RI-REQ-012 | 提供 `--require verified` 显式放宽到 `DELIVERY_READY`；默认严格 | CAP-RI-6 |
+| RI-REQ-011 | 依赖满足 = **集成证明**：上游最新 attempt 未失败，且存在可核验 merge 事实（`explicit_merge_commit` / `delivery_branch` tip / `pr_head_sha`）是 target tip 的祖先。`accepted_delivery` 与任务状态只作前置过滤，不作证明；Git 查询失败一律未满足 | CAP-RI-6 |
+| RI-REQ-012 | 提供 `--allow-unintegrated` 显式危险开关（跳过集成证明）：必须写 `decision_log`、结果标 `unintegrated`、下游 meta 记 `anchor_upstream_unintegrated`。原 `--require verified` 语义取消 | CAP-RI-6 |
+| RI-REQ-018 | 编排默认停在波次边界（模式 A），返回 `pending_merge[]` 供人工 merge；`--auto-merge` 为模式 B，须五条件全满足（显式开关、`merge` 权限、`automation!=manual`、无高风险告警、mergeability 通过）且逐次写 `decision_log` | CAP-RI-7 |
 | RI-REQ-013 | 编排按拓扑波次执行；上游失败/阻断时下游不启动并记 `blocked_by` | CAP-RI-7 |
 | RI-REQ-014 | 依赖环或悬空依赖 => 整批开跑前拒绝，不部分执行 | CAP-RI-7 |
 | RI-REQ-015 | 同一 repo 严格串行（波内亦串行）；跨 repo 并行需显式 `--parallel` | CAP-RI-8 |
-| RI-REQ-016 | `kanban batch` 语义不变；仅补 `as_dict` 的 `spec_path` 字段（`--spec` 传递已修复，须加回归锁住） | CAP-RI-10 |
+| RI-REQ-016 | `kanban batch` 语义不变；仅补 `as_dict` 的 `spec_path` 字段（`--spec` 传递已修复，须加回归锁住）；L1 预检语义对齐 `_usable_card_spec`（不过则按描述派发并告警） | CAP-RI-10 |
 | RI-REQ-017 | 上游产物只经 git 传递（先合并后开跑）；不引入工作区共享或 cherry-pick 通道 | CAP-RI-8 |
+| RI-REQ-019 | 建卡两阶段：批量建卡先建全部再统一写依赖并环检测；失败保留已建卡并标 `depend_on_pending`，不静默回滚 | CAP-RI-5 |
 
 ---
 
@@ -271,29 +285,35 @@ for wave in waves:
 
 ### G1
 
-- [ ] AC-RI-001 生成 Prompt 含注入块四要素：`pytest tests/test_requirement_decompose.py::test_prompt_injects_repo_facts`
-- [ ] AC-RI-002 注入不含参考实现/他任务正文：`pytest tests/test_requirement_decompose.py::test_prompt_has_no_answer_material`
-- [ ] AC-RI-003 每份 Spec 都经过 L1：`pytest tests/test_requirement_decompose.py::test_every_spec_is_validated`
-- [ ] AC-RI-004 有 error 时触发且仅触发一次重生成：`pytest tests/test_requirement_decompose.py::test_bounded_repair_once`
-- [ ] AC-RI-005 修复 prompt 含禁用删减条款，且历史留痕：`pytest tests/test_requirement_decompose.py::test_repair_forbids_removal_and_logs`
-- [ ] AC-RI-006 `spec_status` 四级判定正确：`pytest tests/test_requirement_decompose.py::test_spec_status_classification`
-- [ ] AC-RI-007 只有 pass/warn 自动建卡，fail 进 needs_human：`pytest tests/test_requirement_decompose.py::test_only_passing_units_create_cards`
-- [ ] AC-RI-008 CLI 有 fail 项时非 0 退出：`pytest tests/test_cli_kanban_decompose.py::test_decompose_exit_code_on_failures`
-- [ ] AC-RI-009 派发前重算 L1，生成后损坏的 Spec 被拒：`pytest tests/test_web_kanban.py::test_dispatch_revalidates_dirty_spec`
+- [x] AC-RI-001 生成 Prompt 含注入块四要素：`pytest tests/test_requirement_decompose_g1.py::test_prompt_injects_repo_facts`
+- [x] AC-RI-002 注入不含参考实现/他任务正文：`pytest tests/test_requirement_decompose_g1.py::test_prompt_has_no_answer_material`
+- [x] AC-RI-003 每份 Spec 都经过 L1：`pytest tests/test_requirement_decompose_g1.py::test_every_spec_is_validated`
+- [x] AC-RI-004 有 error 时触发且仅触发一次重生成：`pytest tests/test_requirement_decompose_g1.py::test_bounded_repair_once`
+- [x] AC-RI-005 修复 prompt 含禁用删减条款，且历史留痕：`pytest tests/test_requirement_decompose_g1.py::test_repair_forbids_removal_and_logs`
+- [x] AC-RI-006 `spec_status` 四级判定正确：`pytest tests/test_requirement_decompose_g1.py::test_spec_status_classification`
+- [x] AC-RI-007 只有 pass/warn 自动建卡，fail 进 needs_human：`pytest tests/test_requirement_decompose_g1.py::test_only_passing_units_create_cards`
+- [x] AC-RI-008 CLI 有 fail 项时非 0 退出：`pytest tests/test_requirement_decompose_g1.py::test_decompose_exit_code_on_failures`
+- [x] AC-RI-009 派发前重算 L1，生成后损坏的 Spec 被拒：`pytest tests/test_web_kanban.py::TestDispatch::test_dispatch_revalidates_dirty_spec`
 
 ### G2
 
-- [ ] AC-RI-010 `depends_on` 写入与读取，旧卡片缺失即空：`pytest tests/test_kanban_deps.py::test_depends_on_roundtrip`
-- [ ] AC-RI-011 自依赖、悬空 id、成环均被拒绝：`pytest tests/test_kanban_deps.py::test_dependency_validation`
-- [ ] AC-RI-012 依赖满足只认 `accepted_delivery`，不认 stage：`pytest tests/test_kanban_orchestrate.py::test_satisfied_uses_meta_not_stage`
-- [ ] AC-RI-013 `DELIVERY_READY` 且未交付时下游阻断：`pytest tests/test_kanban_orchestrate.py::test_delivery_ready_is_not_enough`
-- [ ] AC-RI-014 `--require verified` 放宽后可执行：`pytest tests/test_kanban_orchestrate.py::test_require_verified_relaxes`
-- [ ] AC-RI-015 上游失败时下游 blocked 且未启动：`pytest tests/test_kanban_orchestrate.py::test_upstream_failure_blocks_downstream`
-- [ ] AC-RI-016 `--keep-going` 不解除下游阻断：`pytest tests/test_kanban_orchestrate.py::test_keep_going_does_not_unblock_downstream`
-- [ ] AC-RI-017 成环整批拒绝、部分不执行：`pytest tests/test_kanban_orchestrate.py::test_cycle_rejects_whole_batch`
-- [ ] AC-RI-018 同一 repo 波内串行、跨 repo 才并行：`pytest tests/test_kanban_orchestrate.py::test_serial_baseline_per_repo`
-- [ ] AC-RI-019 编排结果含 waves/blocked/blocked_by：`pytest tests/test_kanban_orchestrate.py::test_orchestrate_result_shape`
-- [ ] AC-RI-020 `batch` 语义不变，`spec_path` 进入 argv 与 `as_dict`：`pytest tests/test_batch_runner.py::test_batch_passes_spec_and_keeps_semantics`
+- [x] AC-RI-010 `depends_on` 写入与读取，旧卡片缺失即空：`pytest tests/test_kanban_deps.py::test_depends_on_roundtrip`
+- [x] AC-RI-011 自依赖、悬空 id、成环均被拒绝：`pytest tests/test_kanban_deps.py::test_dependency_validation`
+- [x] AC-RI-012 依赖满足看 Git 祖先关系，不看 `stage` / `accepted_delivery`：`pytest tests/test_kanban_deps.py::test_satisfied_uses_ancestry_not_flags`
+- [x] AC-RI-013 `pr_url` 存在但未合并时判未满足：`pytest tests/test_kanban_deps.py::test_open_pr_is_not_integrated`
+- [x] AC-RI-014 `--allow-unintegrated` 可跳过证明，但写 `decision_log` 并标 `unintegrated`：`pytest tests/test_kanban_orchestrate.py::test_allow_unintegrated_is_audited`
+- [x] AC-RI-015 上游失败时下游 blocked 且未启动：`pytest tests/test_kanban_orchestrate.py::test_upstream_failure_blocks_downstream`
+- [x] AC-RI-016 `--keep-going` 不解除下游阻断：`pytest tests/test_kanban_orchestrate.py::test_keep_going_does_not_unblock_downstream`
+- [x] AC-RI-017 成环整批拒绝、部分不执行：`pytest tests/test_kanban_orchestrate.py::test_cycle_rejects_whole_batch`
+- [x] AC-RI-018 同一 repo 波内串行、跨 repo 才并行：`pytest tests/test_kanban_orchestrate.py::test_serial_baseline_per_repo`
+- [x] AC-RI-019 编排结果含 waves/blocked/blocked_by/pending_merge：`pytest tests/test_kanban_orchestrate.py::test_orchestrate_result_shape`
+- [x] AC-RI-020 `batch` 语义不变，`spec_path` 进入 argv 与 `as_dict`：`pytest tests/test_batch_runner.py::test_batch_passes_spec_and_keeps_semantics`
+- [x] AC-RI-021 `DELIVERY_READY` + `accepted_delivery=True` 仍判未满足：`pytest tests/test_kanban_deps.py::test_delivery_ready_with_accepted_flag_is_not_enough`
+- [x] AC-RI-022 `apply_local_delivery(advance_target=False)` 的 merge commit（未进 target）判未满足：`pytest tests/test_kanban_deps.py::test_bench_local_merge_is_not_integrated`
+- [x] AC-RI-023 Git 查询失败一律未满足，不出现「异常即通过」：`pytest tests/test_kanban_deps.py::test_git_errors_fail_closed`
+- [x] AC-RI-024 模式 A 停在波次边界并返回 `pending_merge[]`：`pytest tests/test_kanban_orchestrate.py::test_mode_a_stops_at_wave_boundary`
+- [x] AC-RI-025 模式 B 五条件缺一转人工，且每次自动 merge 写 `decision_log`：`pytest tests/test_kanban_orchestrate.py::test_mode_b_authorization_and_audit`
+- [x] AC-RI-026 两阶段建卡；半途失败保留已建卡并标 `depend_on_pending`：`pytest tests/test_kanban_deps.py::test_two_phase_card_creation`
 
 ---
 
@@ -346,15 +366,17 @@ tests/test_web_kanban.py -q` 全绿；文档同步 `docs/spec.md` 与模块目�
 
 ## 8. 治理
 
-- **ADR 前置**：卡片数据契约变更（`depends_on` / `spec_status` 落盘）与「依赖满足以
-  `accepted_delivery` 为判据」属数据契约与边界决策，开工前须新开 ADR
-  （建议编号 ADR-026），至少写明：字段语义与失效、旧数据兼容、与 ADR-007 的关系、
-  与 `kanban batch` 的分工、回滚路径。
+- **ADR 前置**：已起草 [ADR-026 需求入口的卡片数据契约与多任务依赖编排](adr/ADR-026-requirement-intake-and-dependency-orchestration.md)
+  （**Accepted**，2026-11-20）。它冻结 `depends_on` / `spec_status` 字段语义、依赖满足判据
+  （**Git 祖先检查**，不是 `accepted_delivery`）、模式 A/B 的 merge 授权边界、与
+  `kanban batch` 的分工与回滚路径。实现须遵守其条款，不得扩大适用范围。
+- **判据唯一性**：`accepted_delivery` 与任务状态只作前置过滤；集成证明必须来自 Git 对象。
+  任何实现若以标记字段代替祖先检查，视为偏离本规格。
 - **不新增运行时依赖**（stdlib only）。
-- **不改成功状态写入路径**：编排只调用既有 `agent_go run`，不自行写
+- **不改成功状态写入路径**：编排只调用既有 `agent_go run` / `agent_go merge`，不自行写
   `accepted_delivery` / `status`。
-- **度量**：拆解成功率（`pass` / `fail` 占比）、修复触发率与生效率、编排阻断率
-  单列统计；不与 Accepted Delivery 混合报（口径见 ADR-025 §2.8）。
+- **度量**：拆解成功率（`pass` / `fail` 占比）、修复触发率与生效率、编排阻断率、
+  模式 B 自动 merge 次数单列统计；不与 Accepted Delivery 混合报（口径见 ADR-025 §2.8）。
 
 ---
 
@@ -364,12 +386,17 @@ tests/test_web_kanban.py -q` 全绿；文档同步 `docs/spec.md` 与模块目�
   `spec_repair_history` 记录 `changed_sections` + 修复前后 AC 数量比对，减少即判失败。
 - **注入变成供给**：把 repo 片段当参考会重演 N5 反噬（ADR-025 §5）。缓解：只注入文件
   **清单与布局**，不注入文件内容；RI-REQ-002 明确排除答案性材料。
-- **依赖满足过严导致空转**：要求 `accepted_delivery` 意味着必须先 PR/merge，链路变长。
-  缓解：RI-REQ-012 的显式放宽开关；默认严格是刻意的——宁可空转也不在错基线上开发。
+- **依赖满足过严导致空转**：要求「已在 target」意味着每波都要先人工 merge，链路变长，
+  人介入次数 ≈ 波数−1。缓解：模式 B（`--auto-merge`）为显式授权，条件全满足才自动合并；
+  默认严格是刻意的——宁可空转也不在错基线上开发。
 - **串行导致吞吐下降**：同 repo 串行是安全基线，大需求会变慢。缓解：这是与既有
   `batch_runner` 一致的选择；吞吐靠跨 repo 并行而不是同 repo 并发。
-- **卡片 stage 与依赖不一致**：人把卡片拖到 operations 但任务未交付，依赖仍判不满足。
-  这是刻意行为（RI-REQ-011），需在 UI 上说明「阶段是展示，不是闸门」。
+- **卡片 stage 与依赖不一致**：人把卡片拖到 operations 但改动未进 target，依赖仍判不满足。
+  这是刻意行为（ADR-026 §3.2），需在 UI 上说明「阶段是展示，不是闸门」。
+- **模式 B 稀释 merge 例外点**：自动合并会让「merge 决策」逐步无人。缓解：默认关闭、
+  五条件全满足才执行、每次写 `decision_log`、`automation=manual` 一律转人工（ADR-026 §3.4）。
+- **旧实例无视新字段**：未升级实例会跳过 `depends_on` 乱序派发。缓解：文档要求多实例
+  统一升级；不引入强制版本拒绝（会破坏既有部署，ADR-026 §6.1）。
 - **`fail` 单元被人工强行派发**：绕过闸门会回到今天的静默降级。缓解：派发端点对
   `fail` 返回 422；确需派发须显式 `--force-spec`，且写入审计。
 
