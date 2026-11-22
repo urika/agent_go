@@ -213,6 +213,10 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
         if (len(parts) == 5 and parts[1] == "tasks" and parts[3] == "review"
                 and parts[4] == "decision"):
             return "review.decide"     # 例外点：失败审查决策
+        # ADR-026 §6.2 决策 3：编排复用 run 权限（否则落到兜底 write，operator 无法编排）；
+        # 模式 B（--auto-merge）的 merge 权限在 _op_kanban_orchestrate 内二次校验。
+        if len(parts) == 3 and parts[1] == "kanban" and parts[2] == "orchestrate":
+            return "run"
         return "write"
 
     def _request_actor(self, query: str = "") -> str:

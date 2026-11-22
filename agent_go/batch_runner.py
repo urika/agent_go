@@ -43,7 +43,8 @@ class BatchItem:
 
     def as_dict(self) -> Dict[str, Any]:
         return {"card_id": self.card_id, "title": self.title, "repo": self.repo,
-                "stage": self.stage, "automation": self.automation}
+                "stage": self.stage, "automation": self.automation,
+                "spec_path": self.spec_path}
 
 
 @dataclass
@@ -144,13 +145,15 @@ def run_batch(items: Sequence[BatchItem], *, dry_run: bool = True, keep_going: b
             continue
         argv = [sys.executable, "-m", "agent_go", "--json", "run", item.repo, item.task,
                 "--yes", "--parallel", str(max(1, int(parallel)))]
-        # 与 Web dispatch 对齐：卡片关联的 Task Spec 必须进入执行链（L1 准入 + 锚定证据）
+        # ADR-026 §3.6 / RI-REQ-016：与 Web dispatch 共用同一份 L1 预检，保证「同一份
+        # Spec 走哪条路径结论一致」。通过才传 --spec；不通过按描述派发并留告警
+        # （不静默降级、也不让 batch 因同一份 Spec 直接 exit(EX_ERROR)）。
         if item.spec_path:
-            if Path(item.spec_path).is_file():
-                argv += ["--spec", item.spec_path]
-            else:
-                logger.warning("[batch] 卡片 %s 的 spec_path 不存在（不传 --spec）: %s",
-                               item.card_id, item.spec_path)
+            from .spec_gate import usable_spec_path
+            _spec = usable_spec_path(item.spec_path, item.repo, label=item.card_id,
+                                     log=logger)
+            if _spec:
+                argv += ["--spec", _spec]
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             stdout, returncode = proc.stdout or "", proc.returncode

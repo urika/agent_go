@@ -62,7 +62,16 @@ _CARD_ID_RE = re.compile(r"^card-[A-Za-z0-9-]+$")
 _CARD_ID_ALPHABET = string.ascii_lowercase + string.digits
 
 # update_card 允许修改的字段白名单
-_UPDATABLE_FIELDS = ("title", "description", "repo", "cron", "spec_path", "automation", "approval")
+_UPDATABLE_FIELDS = ("title", "description", "repo", "cron", "spec_path", "automation", "approval",
+                     "spec_status", "depends_on")
+
+# ADR-026 §3.1.2：Spec 质量分级。**仅为展示/筛选缓存**，不作任何判定输入
+# （派发与批跑一律用当前文件重算 L1）。
+SPEC_STATUSES = ("pass", "warn", "fail", "generated_failed")
+
+# ADR-026 §3.1.1：两阶段建卡写入依赖。建卡时依赖未就绪的卡片带此标记，
+# 由编排跳过直到人工补齐（单卡派发不受影响——单卡本就不保证顺序）。
+DEPEND_PENDING = "depend_on_pending"
 
 # 自动化分类信号（W1：复用 e2e 判定框架的架构级特征信号）
 # 含这些信号 → manual（系统架构/跨文件/并发，需人工+云端）；否则按 spec 明确度
@@ -261,12 +270,270 @@ def _append_history(card: dict, action: str, **extra: str) -> None:
     card.setdefault("history", []).append(entry)
 
 
+# ── 依赖图（ADR-026 §3.1.1）──────────────────────────────────
+
+
+def _normalize_depends_on(value: Any) -> list[str]:
+    """把 `depends_on` 归一化成去重保序的 card_id 列表（缺失/非法 → []）。"""
+    if not value:
+        return []
+    if isinstance(value, str):
+        raw: list[Any] = [value]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        return []
+    out: list[str] = []
+    for item in raw:
+        text = str(item).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _dependency_graph(cards: list[dict]) -> dict[str, list[str]]:
+    """从卡片列表构建 {card_id: [依赖 id]}，忽略归档卡片（归档即退出编排）。"""
+    graph: dict[str, list[str]] = {}
+    for card in cards:
+        if not isinstance(card, dict) or card.get("archived"):
+            continue
+        card_id = str(card.get("id") or "")
+        if card_id:
+            graph[card_id] = _normalize_depends_on(card.get("depends_on"))
+    return graph
+
+
+def _find_cycle(graph: dict[str, list[str]]) -> list[str]:
+    """返回环上的卡片 id（按环序）；无环返回 []。
+
+    只沿图内节点遍历——指向不存在卡片的边属悬空依赖，不参与环检测（由编排报
+    `dangling_dependency`）。自依赖算长度为 1 的环。
+    """
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {node: WHITE for node in graph}
+    stack: list[str] = []
+
+    def _visit(node: str) -> list[str]:
+        color[node] = GRAY
+        stack.append(node)
+        for dep in graph.get(node) or []:
+            if dep not in graph:
+                continue
+            if color[dep] == GRAY:
+                start = stack.index(dep)
+                return stack[start:] + [dep]
+            if color[dep] == WHITE:
+                found = _visit(dep)
+                if found:
+                    return found
+        stack.pop()
+        color[node] = BLACK
+        return []
+
+    for node in graph:
+        if color[node] == WHITE:
+            found = _visit(node)
+            if found:
+                return found
+    return []
+
+
+def validate_depends_on(
+    card_id: str, depends_on: Any, board: Optional[dict] = None,
+) -> list[str]:
+    """校验一张卡的依赖声明，返回归一化后的列表；非法抛 KanbanError（ADR-026 §3.1.1）。
+
+    校验项（全部确定性）：
+      1. 每个 id 必须是合法卡片 id 格式；
+      2. 不得包含自身；
+      3. 依赖的卡片必须存在于同一看板（悬空 → 拒绝写入，而不是留到编排期）；
+      4. 加入该边后整图无环。
+    """
+    deps = _normalize_depends_on(depends_on)
+    for dep in deps:
+        _validate_card_id(dep)
+        if dep == card_id:
+            raise KanbanError(f"卡片不能依赖自身: {card_id}")
+    if not deps:
+        return []
+
+    board = board if board is not None else load_board()
+    cards = board.get("cards") or []
+    existing = {str(c.get("id")) for c in cards if isinstance(c, dict)}
+    missing = [dep for dep in deps if dep not in existing]
+    if missing:
+        raise KanbanError(f"依赖的卡片不存在: {', '.join(missing)}")
+
+    graph = _dependency_graph(cards)
+    graph[card_id] = deps
+    cycle = _find_cycle(graph)
+    if cycle:
+        raise KanbanError(f"依赖成环，拒绝写入: {' -> '.join(cycle)}")
+    return deps
+
+
+def set_depends_on(card_id: str, depends_on: Any) -> dict:
+    """设置卡片依赖（校验 + 落盘 + history）。返回更新后的卡片。"""
+    _validate_card_id(card_id)
+    with _lock, _interprocess_lock():
+        board = load_board()
+        card = _require_card(board, card_id)
+        deps = validate_depends_on(card_id, depends_on, board)
+        card["depends_on"] = deps
+        # 依赖写成功即清除两阶段建卡的待定标记。
+        card.pop(DEPEND_PENDING, None)
+        card["updated"] = _now_iso()
+        _append_history(card, "depends", note=f"依赖: {', '.join(deps) or '(清空)'}")
+        _save_board(board)
+    return card
+
+
+def create_cards_with_dependencies(specs: list[dict]) -> dict:
+    """两阶段批量建卡（ADR-026 §3.1.1 / RI-REQ-019）。
+
+    阶段 1：逐条建卡（依赖暂不写入）。卡片键为调用方给的 `key`，供阶段 2 引用。
+    阶段 2：把 `depends_on`（元素是 key）解析成真实 card_id 后统一写入并做环检测。
+
+    失败语义：任一卡片依赖写入失败 → 该卡标 `DEPEND_PENDING`，**已建卡片不回滚**
+    （保留人已审内容），其余卡片照常完成。返回已建/失败明细供调用方展示。
+
+    specs 每项：{key, title, type, stage?, repo?, description?, spec_path?,
+                depends_on?: [key], spec_status?}
+    """
+    created: dict[str, dict] = {}
+    key_to_id: dict[str, str] = {}
+    errors: list[dict] = []
+
+    for spec in specs:
+        key = str(spec.get("key") or "").strip()
+        if not key:
+            errors.append({"key": "", "error": "缺少 key，无法建立依赖引用"})
+            continue
+        try:
+            card = create_card(
+                title=str(spec.get("title") or ""),
+                type=str(spec.get("type") or "implementation"),
+                stage=str(spec.get("stage") or "brainstorm"),
+                repo=str(spec.get("repo") or ""),
+                description=str(spec.get("description") or ""),
+                spec_path=str(spec.get("spec_path") or ""),
+            )
+        except KanbanError as exc:
+            errors.append({"key": key, "error": str(exc)})
+            continue
+        if spec.get("spec_status"):
+            try:
+                update_card(card["id"], spec_status=str(spec["spec_status"]))
+            except KanbanError:
+                pass  # 展示字段写失败不影响建卡
+        created[key] = card
+        key_to_id[key] = card["id"]
+
+    for spec in specs:
+        key = str(spec.get("key") or "").strip()
+        if key not in created:
+            continue
+        raw_deps = _normalize_depends_on(spec.get("depends_on"))
+        if not raw_deps:
+            continue
+        unknown = [dep for dep in raw_deps if dep not in key_to_id]
+        if unknown:
+            # 引用了未建成的卡片 → 标待定，不视为致命（人补齐后再 set_depends_on）
+            _mark_depend_pending(created[key]["id"], unknown, errors)
+            continue
+        try:
+            set_depends_on(created[key]["id"], [key_to_id[dep] for dep in raw_deps])
+        except KanbanError as exc:
+            _mark_depend_pending(created[key]["id"], [str(exc)], errors)
+            created[key] = get_card(created[key]["id"]) or created[key]
+
+    return {
+        "cards": list(created.values()),
+        "key_to_id": key_to_id,
+        "errors": errors,
+    }
+
+
+def _mark_depend_pending(card_id: str, reasons: list[str], errors: list[dict]) -> None:
+    """标 `depend_on_pending`（不回滚已建卡）；history 留痕并记入 errors。"""
+    try:
+        with _lock, _interprocess_lock():
+            board = load_board()
+            card = _require_card(board, card_id)
+            card[DEPEND_PENDING] = list(reasons)
+            card["updated"] = _now_iso()
+            _append_history(card, "depends_pending", note=f"待补齐: {', '.join(reasons)}")
+            _save_board(board)
+    except KanbanError as exc:
+        errors.append({"key": card_id, "error": str(exc)})
+        return
+    errors.append({"key": card_id, "error": f"依赖待补齐: {', '.join(reasons)}"})
+
+
+def card_dependency_state(cards: Optional[list[dict]] = None) -> dict:
+    """看板依赖图概览（编排前预检与 UI 展示用）。
+
+    返回 {cycle, dangling, pending}：
+      - cycle:      环上的 card_id 列表（空 = 无环）
+      - dangling:   [(card_id, missing_dep)] —— 依赖指向不存在/已删除的卡片
+      - pending:    [card_id] —— 带 `depend_on_pending` 标记、待人工补齐的卡片
+    """
+    if cards is None:
+        cards = [c for c in (load_board().get("cards") or []) if isinstance(c, dict)]
+    graph = _dependency_graph(cards)
+    pending = [
+        str(c.get("id")) for c in cards
+        if isinstance(c, dict) and not c.get("archived") and c.get(DEPEND_PENDING)
+    ]
+    dangling = [
+        (card_id, dep)
+        for card_id, deps in graph.items()
+        for dep in deps
+        if dep not in graph
+    ]
+    return {"cycle": _find_cycle(graph), "dangling": dangling, "pending": pending}
+
+
+def topological_waves(cards: Optional[list[dict]] = None) -> list[list[str]]:
+    """按 `depends_on` 把未归档卡片分成拓扑波次（同波内无相互依赖）。
+
+    与 `pipeline._estimate_wave_count` 同一语义：每轮取出「依赖已全部在前序波次」的卡。
+    存在环或有卡无法排入时，剩余卡片**不返回**（调用方应先查 `card_dependency_state`
+    的 cycle/dangling 并整批拒绝）。
+    """
+    if cards is None:
+        cards = [c for c in (load_board().get("cards") or []) if isinstance(c, dict)]
+    graph = _dependency_graph(cards)
+    remaining = dict(graph)
+    done: set[str] = set()
+    waves: list[list[str]] = []
+    while remaining:
+        wave = [
+            card_id for card_id, deps in remaining.items()
+            if all(dep in done or dep not in graph for dep in deps)
+        ]
+        if not wave:
+            break  # 环或不可满足
+        waves.append(sorted(wave))
+        done.update(wave)
+        for card_id in wave:
+            remaining.pop(card_id, None)
+    return waves
+
+
 # ── 卡片操作（读-改-写在锁内完成）────────────────────────────
 
 
 def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = "",
-                description: str = "", cron: str = "", spec_path: str = "") -> dict:
-    """新建卡片。type/stage/repo 校验失败抛 KanbanError。"""
+                description: str = "", cron: str = "", spec_path: str = "",
+                depends_on: Optional[list[str]] = None,
+                spec_status: str = "") -> dict:
+    """新建卡片。type/stage/repo/依赖/spec_status 校验失败抛 KanbanError。
+
+    `depends_on` 只允许引用**已存在**的卡片（ADR-026 §3.1.1）；需要引用同批尚未创建的
+    卡片时用 `create_cards_with_dependencies`（两阶段建卡）。
+    `spec_status` 是展示用缓存，不作判定输入。
+    """
     title = (title or "").strip()
     if not title:
         raise KanbanError("title 不能为空")
@@ -274,6 +541,8 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
     _validate_stage(stage)
     repo = (repo or "").strip()
     _validate_repo(type, repo)
+    if spec_status and spec_status not in SPEC_STATUSES:
+        raise KanbanError(f"非法 spec_status: {spec_status!r}（须为 {'/'.join(SPEC_STATUSES)}）")
     with _lock, _interprocess_lock():
         board = load_board()
         now = _now_iso()
@@ -293,6 +562,10 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
             "updated": now,
             "history": [],
         }
+        if depends_on:
+            card["depends_on"] = validate_depends_on(str(card["id"]), depends_on, board)
+        if spec_status:
+            card["spec_status"] = spec_status
         _append_history(card, "create", note=f"创建于 {stage}")
         board["cards"].append(card)
         _save_board(board)
@@ -324,7 +597,12 @@ def review_card(card_id: str, decision: str, comment: str = "") -> dict:
 
 
 def update_card(card_id: str, **fields: str) -> dict:
-    """更新卡片字段（白名单：title/description/repo/cron/spec_path）。"""
+    """更新卡片字段（白名单：title/description/repo/cron/spec_path/automation/approval/
+    spec_status/depends_on）。
+
+    `depends_on` 走 `validate_depends_on`（存在性/自依赖/环），`spec_status` 只做取值校验
+    ——两者都不是普通字符串赋值。
+    """
     _validate_card_id(card_id)
     bad = [k for k in fields if k not in _UPDATABLE_FIELDS]
     if bad:
@@ -333,7 +611,16 @@ def update_card(card_id: str, **fields: str) -> dict:
         board = load_board()
         card = _require_card(board, card_id)
         for k, v in fields.items():
-            card[k] = v
+            if k == "depends_on":
+                card[k] = validate_depends_on(card_id, v, board)
+                card.pop(DEPEND_PENDING, None)
+            elif k == "spec_status":
+                if v and str(v) not in SPEC_STATUSES:
+                    raise KanbanError(
+                        f"非法 spec_status: {v!r}（须为 {'/'.join(SPEC_STATUSES)}）")
+                card[k] = str(v or "")
+            else:
+                card[k] = v
         if not (card.get("title") or "").strip():
             raise KanbanError("title 不能为空")
         _validate_repo(card.get("type", ""), card.get("repo") or "")

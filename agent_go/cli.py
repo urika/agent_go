@@ -608,6 +608,25 @@ def _build_parser():
                                          help="同时创建 implementation 卡片（带 spec_path）")
     kanban_decompose_parser.add_argument("--json", action="store_true", dest="json_mode",
                                          help="输出 JSON")
+    kanban_orchestrate_parser = kanban_sub.add_parser(
+        "orchestrate", help="按依赖波次编排执行（ADR-026）：默认 dry-run；模式 A 每波停下等人工 merge")
+    kanban_orchestrate_parser.add_argument("--stage", default="implementation",
+                                           help="取卡列（默认 implementation）")
+    kanban_orchestrate_parser.add_argument("--cards", default="",
+                                           help="显式卡片 ID 列表（逗号分隔；给了就忽略 --stage 过滤）")
+    kanban_orchestrate_parser.add_argument("--limit", type=int, default=0,
+                                           help="本批最多选几张（0=不限）")
+    kanban_orchestrate_parser.add_argument("--yes", "-y", dest="orchestrate_yes", action="store_true",
+                                           help="确认执行（真正启动任务；默认只 dry-run 列计划）")
+    kanban_orchestrate_parser.add_argument("--auto-merge", dest="auto_merge", action="store_true",
+                                           help="模式 B：五条件全满足才自动 merge（需 merge 权限）")
+    kanban_orchestrate_parser.add_argument("--allow-unintegrated", dest="allow_unintegrated",
+                                           action="store_true",
+                                           help="危险开关：跳过集成证明（上游改动可能未进 target），写 decision_log")
+    kanban_orchestrate_parser.add_argument("--timeout", type=int, default=3600,
+                                           help="单任务超时秒数（默认 3600）")
+    kanban_orchestrate_parser.add_argument("--json", action="store_true", dest="json_mode",
+                                           help="输出 JSON")
     kanban_import_parser = kanban_sub.add_parser("import-spec", help="从 Task Spec 需求文档生成看板卡片")
     kanban_import_parser.add_argument("spec_path", help="Task Spec 文件路径（.md）")
     kanban_import_parser.add_argument("--stage", default="brainstorm",
@@ -3808,13 +3827,17 @@ def cmd_kanban_decompose(args) -> None:
 
     if bool(getattr(args, "json_mode", False)):
         _con.force(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("needs_human"):
+            sys.exit(EX_ERROR)
         return
     _con.print(f"\n🧩 拆解出 {len(result['units'])} 个功能单元：")
     for i, unit in enumerate(result["units"], 1):
         _con.print(f"  {i}. {unit.get('title')}（{unit.get('task_type', 'feature')}）")
     _con.print("\n📄 Task Spec：")
     for spec in result["specs"]:
-        _con.print(f"  - {spec['spec_path']}")
+        status = spec.get("spec_status") or "-"
+        mark = {"pass": "✅", "warn": "⚠️"}.get(status, "❌")
+        _con.print(f"  {mark} [{status}] {spec['spec_path']}")
     if result["cards"]:
         _con.print("\n🗂️ 已建卡：")
         for card in result["cards"]:
@@ -3822,6 +3845,16 @@ def cmd_kanban_decompose(args) -> None:
                 _con.print(f"  - {card['card_id']} [{card.get('automation')}] {card['unit']}")
             else:
                 _con.print(f"  - ⚠️ {card['unit']}: {card.get('error')}")
+    if result.get("needs_human"):
+        _con.print(f"\n⛔ {len(result['needs_human'])} 个单元未过 L1，未自动建卡（需人工修 Spec）：")
+        for item in result["needs_human"]:
+            _con.print(f"  - {item['unit']}（{item['spec_status']}）{item['spec_path']}")
+            for violation in (item.get("l1_violations") or [])[:3]:
+                if violation.get("severity") != "warning":
+                    _con.print(f"       §{violation.get('section') or '-'} "
+                               f"[{violation.get('check')}] {violation.get('message')}")
+        _con.print("\n  修正上述 Spec 后重跑，或用 `agent_go spec validate` 逐项复核。")
+        sys.exit(EX_ERROR)
     _con.print("\n下一步：人工 review Spec → `agent_go spec validate <path> <repo>` → 派发执行")
 
 
@@ -3860,6 +3893,122 @@ def cmd_kanban_batch(args) -> None:
     else:
         _con.print(f"  完成 {result.succeeded}｜失败 {result.failed}｜"
                    f"{'已继续' if getattr(args, 'keep_going', False) else '失败即停'}")
+
+
+def _orchestrate_identity() -> tuple[bool, str]:
+    """模式 B 的身份判定（ADR-026 §3.4 / §6.2 决策 3）。
+
+    返回 (是否具备 merge 权限, confirmer)。confirmer 取 RBAC 身份（ADR-016 口径），
+    开放模式记为 `local:open`（与 `_anchor_actor` 一致），两者都失败返回 ("", "")。
+    """
+    try:
+        from .rbac import can, resolve_identity
+        identity = resolve_identity({}, load_config())
+    except Exception:  # noqa: BLE001 - 身份不可解析时按无权限处理
+        return False, ""
+    if identity is None:
+        return False, ""
+    confirmer = "local:open" if (identity.mode == "token" and identity.user == "open") \
+        else f"{identity.role}:{identity.user}"
+    try:
+        return bool(can(identity, "merge")), confirmer
+    except Exception:  # noqa: BLE001
+        return False, confirmer
+
+
+def cmd_kanban_orchestrate(args) -> None:
+    """kanban orchestrate：按 depends_on 拓扑波次编排执行（ADR-026 §3.4 / §3.5）。
+
+    默认 dry-run（只列波次计划与阻断原因）；`--yes` 才启动任务。
+    模式 A（默认）每波结束停下等人工 merge；模式 B（`--auto-merge`）五条件授权后自动合并。
+
+    退出码：0=按计划完成；1=有失败/阻断；2=用法错误或开跑前拒绝。
+    """
+    from .kanban_orchestrate import orchestrate
+    from .console import _LazyConsole
+
+    _con = _LazyConsole()
+    card_ids = [c.strip() for c in str(getattr(args, "cards", "") or "").split(",") if c.strip()]
+    auto_merge = bool(getattr(args, "auto_merge", False))
+    allow_unintegrated = bool(getattr(args, "allow_unintegrated", False))
+
+    identity_ok, confirmer = _orchestrate_identity()
+    if auto_merge and not identity_ok:
+        # 模式 B 需要 merge 权限；CLI 侧无法解析身份时直接拒绝，不静默降级为模式 A
+        # （静默降级会让人误以为已自动交付）。
+        _con.error("--auto-merge 需要 merge 权限（当前身份无权限或无法解析）。"
+                   "请检查 web.identity_mode / token 配置，或去掉 --auto-merge 走模式 A。")
+        sys.exit(EX_USAGE)
+
+    result = orchestrate(
+        cards=card_ids,
+        stage=str(getattr(args, "stage", "") or "implementation"),
+        limit=int(getattr(args, "limit", 0) or 0),
+        yes=bool(getattr(args, "orchestrate_yes", False)),
+        auto_merge=auto_merge,
+        allow_unintegrated=allow_unintegrated,
+        timeout=int(getattr(args, "timeout", 3600) or 3600),
+        identity_ok=identity_ok,
+        confirmer=confirmer,
+    )
+
+    if bool(getattr(args, "json_mode", False)):
+        _con.force(json.dumps(result.as_dict(), ensure_ascii=False, indent=2, default=str))
+        if result.rejected is not None or result.failed or result.blocked:
+            sys.exit(EX_USAGE if result.rejected is not None else EX_ERROR)
+        return
+
+    if result.rejected is not None:
+        reason = result.rejected.get("reason")
+        _con.error(f"编排未启动：{reason}")
+        for key in ("cycle", "dangling", "pending"):
+            if result.rejected.get(key):
+                _con.error(f"   {key}: {result.rejected[key]}")
+        if result.rejected.get("targets"):
+            _con.error(f"   targets: {result.rejected['targets']}")
+        _con.print("   修复依赖声明或选卡范围后重试（agent_go kanban orchestrate --json 看详情）")
+        sys.exit(EX_USAGE)
+
+    mode_label = "dry-run（未启动）" if result.dry_run else f"模式 {result.mode}"
+    _con.print(f"\n🗺️  编排 {mode_label}：{len(result.waves)} 个波次")
+    for index, wave in enumerate(result.waves, 1):
+        _con.print(f"  波次 {index}：{', '.join(wave)}")
+
+    if result.unintegrated:
+        _con.warning("⚠️  已跳过集成证明（--allow-unintegrated）：下游可能基于缺少上游改动的基线")
+    if getattr(args, "cards", ""):
+        _con.print(f"  （显式选卡 {len(card_ids)} 张，已忽略 --stage）")
+
+    for item in result.items:
+        status = item.get("status") or "-"
+        _con.print(f"  - {item['card_id']} {str(item.get('title') or '')[:40]} → {status}")
+        if item.get("unsatisfied"):
+            reasons = ", ".join(
+                f"{u.get('card_id') or u.get('task_id') or '?'}:{u.get('reason')}"
+                for u in item["unsatisfied"]
+            )
+            _con.print(f"        未满足：{reasons}")
+
+    if result.blocked:
+        _con.print(f"\n⛔ 级联阻断 {len(result.blocked)} 张：")
+        for entry in result.blocked:
+            _con.print(f"  - {entry['card_id']}（上游 {', '.join(entry.get('blocked_by') or []) or '-'}）")
+
+    if result.pending_merge:
+        _con.print(f"\n⏸  待人工 merge {len(result.pending_merge)} 张（merge 是保留的人工例外点）：")
+        for entry in result.pending_merge:
+            suffix = f"（{entry['reason']}）" if entry.get("reason") else ""
+            _con.print(f"  - {entry['card_id']} → {entry['merge_cmd']}{suffix}")
+        if not result.dry_run:
+            _con.print("  merge 后重跑本命令即可推进下一波。")
+
+    if result.dry_run:
+        _con.print("\n确认执行请加 --yes（每张卡会真实启动一次 agent_go run）")
+        return
+
+    _con.print(f"\n  完成 {result.succeeded}｜失败 {result.failed}｜跳过 {result.skipped}")
+    if result.failed or result.blocked:
+        sys.exit(EX_ERROR)
 
 
 def cmd_kanban_import_spec(args) -> None:
@@ -5744,8 +5893,10 @@ def main() -> None:
                 cmd_kanban_batch(args)
             elif sub == "decompose":
                 cmd_kanban_decompose(args)
+            elif sub == "orchestrate":
+                cmd_kanban_orchestrate(args)
             else:
-                console.print("Usage: agent_go kanban <decompose|import-spec|batch> [args]")
+                console.print("Usage: agent_go kanban <decompose|import-spec|batch|orchestrate> [args]")
         elif args.command == "spec":
             cmd_spec(args)
         elif args.command == "clean":

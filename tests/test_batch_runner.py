@@ -126,12 +126,22 @@ def test_run_batch_flow_failure_does_not_rollback(kanban_board, monkeypatch):
     assert result.succeeded == 1 and result.failed == 0          # 流转失败不回滚任务
 
 
+_VALID_SPEC = (
+    "# Task Spec: 导出模块\n\n"
+    "## 1. 目标（做什么）\n实现订单导出的完整功能，覆盖分页与筛选参数。\n\n"
+    "## 2. 动机（为什么）\n运营需要按条件导出订单数据用于对账。\n\n"
+    "## 3. 范围（动哪里，不动哪里）\n只改 agent_go/export.py 与对应测试文件，不动数据库表结构。\n\n"
+    "## 5. 验收标准（怎么算做完）\n"
+    "- [ ] AC-001 导出可用：`pytest tests/test_export.py::test_export`\n"
+)
+
+
 def test_run_batch_passes_card_spec(kanban_board, monkeypatch, tmp_path):
-    """卡片 spec_path 必须传给执行链（与 Web dispatch 对齐）。"""
+    """通过 L1 的 Spec 必须传给执行链（与 Web dispatch 共用同一份预检）。"""
     from agent_go.batch_runner import BatchItem
 
     spec = tmp_path / "task.md"
-    spec.write_text("spec_mode: off\n", encoding="utf-8")
+    spec.write_text(_VALID_SPEC, encoding="utf-8")
     seen = []
 
     def fake_run(argv, capture_output=True, text=True, timeout=None):
@@ -147,6 +157,85 @@ def test_run_batch_passes_card_spec(kanban_board, monkeypatch, tmp_path):
     run_batch([item], dry_run=False)
     idx = seen[0].index("--spec")
     assert seen[0][idx + 1] == str(spec)
+
+
+def test_run_batch_skips_spec_failing_l1(kanban_board, monkeypatch, tmp_path):
+    """AC-RI-035：未过 L1 的 Spec 不传 --spec（按描述派发），与 dispatch 结论一致。"""
+    from agent_go.batch_runner import BatchItem
+    from agent_go.web_kanban import _usable_card_spec
+
+    spec = tmp_path / "thin.md"
+    spec.write_text("# Task Spec: 空壳\n\n## 1. 目标（做什么）\n导出。\n", encoding="utf-8")
+
+    # 两条路径对同一份坏 Spec 的结论必须一致（都为空 = 不传 --spec）
+    assert _usable_card_spec(str(spec), str(tmp_path), "c-1") == ""
+
+    seen = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"task_id": "task-thin"}) + "\n", "")
+
+    monkeypatch.setattr(batch_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(batch_runner, "_task_status", lambda tid: "DELIVERY_READY")
+    monkeypatch.setattr(batch_runner.kanban, "dispatch_card", lambda *a, **k: None)
+
+    item = BatchItem(card_id="c-1", title="t", repo=str(tmp_path), task="x",
+                     spec_path=str(spec))
+    run_batch([item], dry_run=False)
+    assert "--spec" not in seen[0]
+
+
+def test_batch_item_as_dict_includes_spec_path():
+    """AC-RI-034：JSON 输出与审计需要 spec_path。"""
+    from agent_go.batch_runner import BatchItem
+
+    item = BatchItem(card_id="c-1", title="t", repo="/tmp", task="x",
+                     spec_path="/tmp/spec.md")
+    assert item.as_dict()["spec_path"] == "/tmp/spec.md"
+
+
+def test_batch_passes_spec_and_keeps_semantics(kanban_board, monkeypatch, tmp_path):
+    """AC-RI-020：`batch` 的既有语义不变——失败即停 / `--keep-going` 继续，
+    同时 `spec_path` 进入 argv 且 `as_dict` 输出该字段。"""
+    from agent_go.batch_runner import BatchItem
+
+    spec = tmp_path / "ok.md"
+    spec.write_text(_VALID_SPEC, encoding="utf-8")
+
+    seen: list[list[str]] = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(list(argv))
+        # 第一个任务失败，第二个成功
+        code = 1 if len(seen) == 1 else 0
+        tid = f"task-{len(seen)}"
+        return subprocess.CompletedProcess(argv, code, json.dumps({"task_id": tid}) + "\n", "")
+
+    monkeypatch.setattr(batch_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(batch_runner, "_task_status", lambda tid: "VERIFICATION_FAILED"
+                        if tid == "task-1" else "DELIVERY_READY")
+    monkeypatch.setattr(batch_runner.kanban, "dispatch_card", lambda *a, **k: None)
+
+    items = [
+        BatchItem(card_id="c-1", title="A", repo=str(tmp_path), task="x", spec_path=str(spec)),
+        BatchItem(card_id="c-2", title="B", repo=str(tmp_path), task="y", spec_path=str(spec)),
+    ]
+
+    # 默认失败即停：只跑第一个
+    seen.clear()
+    result = run_batch(items, dry_run=False)
+    assert len(seen) == 1
+    assert result.failed == 1
+    assert "--spec" in seen[0]                       # spec_path 进入 argv
+
+    # --keep-going：两个都跑
+    seen.clear()
+    result2 = run_batch(items, dry_run=False, keep_going=True)
+    assert len(seen) == 2
+    assert result2.ran == 2
+    # as_dict 含 spec_path（RI-REQ-016）
+    assert result2.items[0]["spec_path"] == str(spec)
 
 
 def test_run_batch_skips_missing_spec(kanban_board, monkeypatch, tmp_path):

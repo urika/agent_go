@@ -174,6 +174,10 @@ class WebOpsMixin(WebKanbanMixin):
             if len(parts) == 3 and parts[1] == "kanban" and parts[2] == "import-spec":
                 self._op_kanban_import_spec(body, token)
                 return
+            # POST /api/kanban/orchestrate（ADR-026 L4b：按依赖波次编排）
+            if len(parts) == 3 and parts[1] == "kanban" and parts[2] == "orchestrate":
+                self._op_kanban_orchestrate(body, token)
+                return
             # POST /api/kanban/cards/<id>/<update|move|archive|delete|dispatch>
             if len(parts) == 5 and parts[1] == "kanban" and parts[2] == "cards":
                 card_id, action = parts[3], parts[4]

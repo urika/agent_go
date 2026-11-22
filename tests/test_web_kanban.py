@@ -245,6 +245,41 @@ class TestDispatch:
         audits = [a for a in _audit_lines(ops_env) if a["op"] == "kanban.dispatch"]
         assert audits and audits[0]["ok"]
 
+    def test_dispatch_revalidates_dirty_spec(self, ops_server, ops_env, tmp_path, monkeypatch):
+        """AC-RI-009：派发前用当前文件重算 L1，不吃建卡时的旧结论。
+
+        卡片建时 Spec 合规；随后文件被改坏 → 派发必须按描述派发（不传 --spec）。
+        """
+        spec = tmp_path / "dirty-spec.md"
+        spec.write_text(
+            "# Task Spec: 导出模块\n\n"
+            "## 1. 目标（做什么）\n实现订单导出的完整功能，覆盖分页与筛选参数。\n\n"
+            "## 2. 动机（为什么）\n运营需要按条件导出订单数据用于对账。\n\n"
+            "## 3. 范围（动哪里，不动哪里）\n只改 agent_go/export.py 与对应测试文件。\n\n"
+            "## 5. 验收标准（怎么算做完）\n"
+            "- [ ] AC-001 导出可用：`pytest tests/test_export.py::test_export`\n",
+            encoding="utf-8",
+        )
+        captured = {}
+
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto",
+                     wait_for_id=True, on_task_id=None, on_exit=None, spec_path=""):
+            captured["spec_path"] = spec_path
+            return (on_task_id(TID) if on_task_id else None) or TID
+
+        monkeypatch.setattr(ws.task_runner, "start_run", fake_run)
+        card = _create_card(ops_server, type="implementation", repo="/tmp",
+                            spec_path=str(spec))
+        # 模拟「建卡时 pass」（卡片 spec_status 仅是 UI 缓存，不参与判定）
+        kb.update_card(card["id"], spec_status="pass")
+
+        # 建卡后文件被改坏（只剩一个短章节）
+        spec.write_text("# Task Spec: 退化\n\n## 1. 目标（做什么）\n导出。\n", encoding="utf-8")
+
+        code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
+        assert code == 200, d
+        assert captured["spec_path"] == ""     # 旧结论 pass 未被采信
+
     def test_dispatch_discussion_422(self, ops_server):
         card = _create_card(ops_server, type="discussion")
         code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
@@ -798,10 +833,25 @@ class TestKanbanDecompose:
     """decompose 端点：本地 LLM 拆解需求→功能单元→可选建卡。"""
 
     def test_decompose_with_auto_create(self, ops_server, monkeypatch):
-        monkeypatch.setattr("agent_go.api.call_api", lambda *a, **k: (
-            '[{"title": "用户注册", "goal": "支持注册", "scope_hint": "auth.py", "task_type": "feature", "priority": 1},'
-            '{"title": "用户登录", "goal": "支持登录", "scope_hint": "auth.py", "task_type": "feature", "priority": 2}]'
-        ) if "拆解" in str(a[1][-1].get("content","")) or "需求" in str(a[1][-1].get("content","")) else "# Task Spec: 用户注册\n\n## §1 目标\n支持注册")
+        """合规 Spec → 建卡；ADR-026 §3.1 起建卡前须过 L1。"""
+        valid_spec = (
+            "# Task Spec: 用户注册\n\n"
+            "## 1. 目标（做什么）\n实现用户注册的完整流程，覆盖重复邮箱与弱口令拒绝。\n\n"
+            "## 2. 动机（为什么）\n产品需要账号体系支撑后续的付费与权限功能。\n\n"
+            "## 3. 范围（动哪里，不动哪里）\n只改 auth.py 与其测试文件，不动用户表结构与已有接口。\n\n"
+            "## 5. 验收标准（怎么算做完）\n"
+            "- [ ] AC-001 注册可用：`pytest tests/test_auth.py::test_register`\n"
+        )
+        def fake_call(*a, **k):
+            content = str(a[1][-1].get("content", "")) if len(a) > 1 else ""
+            if "拆解" in content or "需求" in content:
+                return (
+                    '[{"title": "用户注册", "goal": "支持注册", "scope_hint": "auth.py", "task_type": "feature", "priority": 1},'
+                    '{"title": "用户登录", "goal": "支持登录", "scope_hint": "auth.py", "task_type": "feature", "priority": 2}]'
+                )
+            return valid_spec
+
+        monkeypatch.setattr("agent_go.api.call_api", fake_call)
         code, d = _post(f"{ops_server}/api/kanban/decompose",
                         {"requirement": "做一个用户中心系统", "auto_create": True, "repo": "/tmp"})
         assert code == 200
@@ -809,6 +859,26 @@ class TestKanbanDecompose:
         assert len(d["units"]) == 2
         assert len(d["cards"]) == 2
         assert d["cards"][0].get("automation") == "auto"
+        assert d["specs"][0]["spec_status"] in ("pass", "warn")
+        assert d["needs_human"] == []
+
+    def test_decompose_thin_spec_goes_to_needs_human(self, ops_server, monkeypatch):
+        """薄 Spec 未过 L1 → 不建卡，进 needs_human（不再静默建卡）。"""
+        thin = "# Task Spec: 用户注册\n\n## 1. 目标（做什么）\n支持注册。"
+
+        def fake_call(*a, **k):
+            content = str(a[1][-1].get("content", "")) if len(a) > 1 else ""
+            if "拆解" in content or "需求" in content:
+                return '[{"title": "用户注册", "goal": "支持注册", "task_type": "feature", "priority": 1}]'
+            return thin
+
+        monkeypatch.setattr("agent_go.api.call_api", fake_call)
+        code, d = _post(f"{ops_server}/api/kanban/decompose",
+                        {"requirement": "做一个用户中心系统", "auto_create": True, "repo": "/tmp"})
+        assert code == 200
+        assert d["cards"] == []
+        assert len(d["needs_human"]) == 1
+        assert d["needs_human"][0]["spec_status"] == "fail"
 
     def test_decompose_no_create(self, ops_server, monkeypatch):
         monkeypatch.setattr("agent_go.api.call_api", lambda *a, **k: '[{"title": "功能A", "goal": "目标A", "task_type": "feature", "priority": 1}]')

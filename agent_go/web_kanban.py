@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from . import kanban
+from .config import load_config
 from .kanban import KanbanError
+from .rbac import can, resolve_identity
 from .status import task_status
 from .task_runner import task_runner
 from .web_data import (
@@ -33,35 +35,12 @@ logger = logging.getLogger(__name__)
 def _usable_card_spec(spec_path: str, repo: str, card_id: str) -> str:
     """卡片 Spec 能否直接进 `run --spec`：存在、可解析、过 L1 才返回原路径。
 
-    看板拆解生成的 Spec 常因章节过短而未过 L1；`run --spec` 遇到 L1 错误会
-    直接退出，派发就变成必然失败。这里做确定性预判：不合格返回空串（调用方
-    按描述派发，保持旧行为），并留一条告警说明该修哪里——不静默降级。
+    判定逻辑已单点化到 `spec_gate.usable_spec_path`（ADR-026 §3.6），本函数仅保留
+    既有调用形态；不合格返回空串（调用方按描述派发，保持旧行为），并留告警。
     """
-    path = Path(spec_path)
-    if not path.is_file():
-        logger.warning("[kanban] 卡片 %s 的 spec_path 不存在: %s", card_id, spec_path)
-        return ""
-    try:
-        from .spec import parse_spec, validate_spec_l1
+    from .spec_gate import usable_spec_path
 
-        spec = parse_spec(path)
-        if spec is None:
-            logger.warning("[kanban] 卡片 %s 的 Spec 解析失败: %s", card_id, spec_path)
-            return ""
-        repo_path = Path(repo) if repo else None
-        violations = validate_spec_l1(
-            spec, repo_path, anchored=(spec.spec_mode == "anchored"))
-        errors = [v for v in violations if v.severity != "warning"]
-        if errors:
-            logger.warning(
-                "[kanban] 卡片 %s 的 Spec 未过 L1（%d 项），本次按描述派发: %s",
-                card_id, len(errors), "; ".join(f"{v.check}:{v.message}" for v in errors[:3]),
-            )
-            return ""
-        return str(path)
-    except Exception as exc:  # noqa: BLE001 - 预判失败不得阻断派发
-        logger.warning("[kanban] 卡片 %s 的 Spec 预检异常（按描述派发）: %s", card_id, exc)
-        return ""
+    return usable_spec_path(spec_path, repo, label=card_id, log=logger)
 
 
 # ── 任务状态快照（api_kanban 复用，meta 签名缓存避免每请求全量解析）──
@@ -140,6 +119,89 @@ def api_kanban(include_archived: bool = False) -> dict:
         "cards": grouped,
         "total": sum(len(v) for v in grouped.values()),
     }
+
+
+_ORCHESTRATE_LOCK = "orchestrate.lock"
+# 编排锁的持锁句柄（进程内单实例；进程退出时 fcntl 自动释放）
+_ORCHESTRATE_LOCK_FH: list = []
+
+
+def _orchestrate_lock_path():
+    """编排互斥锁文件（ADR-026 §L4 设计 §2.2）：与 kanban.lock 不同，覆盖整段长跑。"""
+    return _root().AGENT_GO_DIR / _ORCHESTRATE_LOCK
+
+
+def _acquire_orchestrate_lock(mode: str) -> Optional[dict]:
+    """抢编排锁（fcntl 非阻塞）。成功返回 None；已被持有返回持有者信息。"""
+    try:
+        import fcntl
+    except ImportError:  # 非 Unix：退化为无锁（仅进程内天然串行于 HTTP 线程）
+        return None
+    path = _orchestrate_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+", encoding="utf-8")  # noqa: SIM115 - 句柄随进程生命周期存活
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, OSError):
+        try:
+            fh.seek(0)
+            holder = json.loads(fh.read() or "{}")
+        except (OSError, ValueError):
+            holder = {}
+        fh.close()
+        return holder if isinstance(holder, dict) else {}
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(json.dumps({"mode": mode, "started_at": _now_iso_str()}, ensure_ascii=False))
+        fh.flush()
+    except OSError:
+        pass
+    _ORCHESTRATE_LOCK_FH.append(fh)   # 保持句柄存活，进程退出自动释放
+    return None
+
+
+def _release_orchestrate_lock() -> None:
+    while _ORCHESTRATE_LOCK_FH:
+        fh = _ORCHESTRATE_LOCK_FH.pop()
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError, ValueError):
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def _now_iso_str() -> str:
+    from datetime import datetime
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _parse_last_json(stdout: str) -> Optional[dict]:
+    """从子进程 stdout 取最后一个 JSON 对象（编排输出是单个缩进 JSON，容错逐行回退）。"""
+    text = (stdout or "").strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    # 退化：从后往前找第一个能解析的「以 { 开头」的行块
+    lines = text.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if not lines[index].lstrip().startswith("{"):
+            continue
+        try:
+            data = json.loads("\n".join(lines[index:]))
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 class WebKanbanMixin:
@@ -450,6 +512,73 @@ class WebKanbanMixin:
                   "note": "任务后台派发中（task_id 解析后自动关联并流转到 implementation 列）"}
         _audit("kanban.dispatch", {"card_id": card_id, "repo": repo}, result, True, token)
         self._reply_json(200, result)
+
+    def _op_kanban_orchestrate(self, body: dict, token: str) -> None:
+        """POST /api/kanban/orchestrate：按依赖波次编排（ADR-026 L4b）。
+
+        默认 `yes=false`（与 CLI 一致但更保守：Web 端点默认只返回波次计划）。
+        走子进程 `agent_go kanban orchestrate --json`，不在 Web 进程内重跑编排逻辑
+        —— 编排状态的事实源是各任务 meta.json + kanban.json，Web 重启不影响。
+        """
+        auto_merge = bool(body.get("auto_merge"))
+        allow_unintegrated = bool(body.get("allow_unintegrated"))
+        yes = bool(body.get("yes"))
+
+        # 模式 B 需要 merge 权限（_rbac_action 只映射到 run，管不到 body 的 auto_merge）
+        if auto_merge:
+            identity = resolve_identity(self.headers, load_config())
+            if not can(identity, "merge"):
+                _audit("kanban.orchestrate", {"auto_merge": True}, "无 merge 权限", False, token)
+                self._reply_json(403, {"error": "模式 B（--auto-merge）需要 merge 权限"})
+                return
+
+        if yes:
+            holder = _acquire_orchestrate_lock("B" if auto_merge else "A")
+            if holder is not None:
+                self._reply_json(409, {
+                    "error": "已有编排在运行", "holder": holder,
+                })
+                return
+        try:
+            argv = ["kanban", "orchestrate", "--json"]
+            if yes:
+                argv.append("--yes")
+            if auto_merge:
+                argv.append("--auto-merge")
+            if allow_unintegrated:
+                argv.append("--allow-unintegrated")
+            stage = str(body.get("stage") or "").strip()
+            if stage:
+                argv += ["--stage", stage]
+            cards = body.get("cards") or []
+            if cards:
+                argv += ["--cards", ",".join(str(c) for c in cards)]
+            limit = int(body.get("limit") or 0)
+            if limit:
+                argv += ["--limit", str(limit)]
+            timeout = int(body.get("timeout") or 0)
+            if timeout:
+                argv += ["--timeout", str(timeout)]
+
+            # 编排是长跑：超时按「单卡 timeout × 张数」估算，外加余量
+            _cards = len(cards) if cards else int(body.get("limit") or 5)
+            _run_timeout = max(180.0, float(timeout or 3600) * max(1, _cards) * 0.2)
+            result = _root()._run_cli(argv, timeout=_run_timeout)
+        finally:
+            _release_orchestrate_lock()
+
+        payload: dict = {"ok": result.get("ok", False)}
+        parsed = _parse_last_json(result.get("stdout") or "")
+        if parsed is not None:
+            payload.update(parsed)
+        if not payload["ok"]:
+            payload.setdefault("error", (result.get("stderr") or "").strip()[-300:] or "编排失败")
+        if allow_unintegrated:
+            payload["unintegrated"] = True     # 前端必须显式展示该标记
+        _audit("kanban.orchestrate",
+               {"auto_merge": auto_merge, "yes": yes, "cards": len(cards)},
+               {"ok": payload["ok"]}, bool(payload["ok"]), token)
+        self._reply_json(200 if payload["ok"] else 422, payload)
 
     def _op_kanban_suggest_degrade(self, card_id: str, token: str) -> None:
         """W4.3 自动降级建议：对失败卡片调用 insight 分析失败原因，生成降级/修复建议。"""
