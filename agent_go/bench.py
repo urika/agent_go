@@ -24,7 +24,7 @@ from typing import Any, Callable, Optional
 try:
     import yaml  # type: ignore[import-untyped]
 except ImportError:
-    yaml = None  # yaml 不是 stdlib，bench 启动时提示安装
+    yaml = None  # type: ignore[assignment]  # yaml 不是 stdlib，bench 启动时提示安装
 
 from .console import _LazyConsole
 from .config import AGENT_GO_DIR, CONFIG_PATH
