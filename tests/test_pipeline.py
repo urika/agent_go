@@ -1894,3 +1894,54 @@ class TestSubtaskFailedNotify:
             {"task_id": "task-x"}, {}, {}, completed, failed_ids, set(), 0, threading.Lock(), {})
         assert failed_ids == {"sub-1"} and completed == {"sub-1"}
         assert (tmp_path / "sub-1" / "result.json").exists()
+
+
+class TestPipelineEndGateHook:
+    """ADR-027 D2：管线结束即人工门的进入，经 orca_bridge.on_pipeline_end 留痕并投 on_gate。
+
+    Orca 投影由同一时刻的任务级事件承担，这里只核对触发点接上了、参数对。
+    """
+
+    @patch("agent_go.orca_bridge.on_pipeline_end")
+    @patch("agent_go.notify.notify_event")
+    @patch("agent_go.pipeline.subprocess.run")
+    @patch("agent_go.pipeline._worktree_prune", return_value=(True, ""))
+    @patch("agent_go.pipeline._worktree_remove", return_value=(True, ""))
+    @patch("agent_go.pipeline._set_gc_auto", return_value=("1", True, ""))
+    @patch("agent_go.pipeline.run_subtask")
+    def test_end_hook_sees_event_and_results(
+        self, mock_run_subtask, mock_gc, mock_wt_remove, mock_wt_prune, mock_subproc,
+        mock_notify, mock_hook, temp_dir, logger,
+    ):
+        confirmed = [_make_subtask("sub-1")]
+        repo, task_dir = _setup_repo_and_task_dir(temp_dir)
+        mock_run_subtask.side_effect = [_failed_result("sub-1", "验证失败")]
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="", stderr=b"")
+        config = {"orca": {"enabled": True}}
+        _run_pipeline(confirmed, repo, task_dir, logger, config=config, headless=False, parallel=1,
+                      issue_ref="", meta=_default_meta())
+        mock_hook.assert_called_once()
+        got_dir, got_meta, event, results, got_config = mock_hook.call_args.args
+        assert got_dir == task_dir and got_config is config and event == "on_failed"
+        assert [r["status"] for r in results] == ["failed"]
+
+    @patch("agent_go.orca_bridge.on_pipeline_end")
+    @patch("agent_go.notify.notify_event")
+    @patch("agent_go.pipeline.subprocess.run")
+    @patch("agent_go.pipeline._worktree_prune", return_value=(True, ""))
+    @patch("agent_go.pipeline._worktree_remove", return_value=(True, ""))
+    @patch("agent_go.pipeline._set_gc_auto", return_value=("1", True, ""))
+    @patch("agent_go.pipeline.run_subtask")
+    def test_hook_failure_never_breaks_the_run(
+        self, mock_run_subtask, mock_gc, mock_wt_remove, mock_wt_prune, mock_subproc,
+        mock_notify, mock_hook, temp_dir, logger,
+    ):
+        confirmed = [_make_subtask("sub-1")]
+        repo, task_dir = _setup_repo_and_task_dir(temp_dir)
+        mock_run_subtask.side_effect = [_success_result("sub-1")]
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="", stderr=b"")
+        mock_hook.side_effect = RuntimeError("orca exploded")
+        _run_pipeline(confirmed, repo, task_dir, logger, config={"orca": {"enabled": True}},
+                      headless=False, parallel=1, issue_ref="", meta=_default_meta())
+        assert mock_notify.call_args_list, "任务级通知照发"
+

@@ -1318,6 +1318,13 @@ def _run_pipeline_impl(confirmed: list[dict[str, Any]], repo: Path, task_dir: Pa
         notify_event(event, {"meta": meta, "results_map": results_map, "task_dir": task_dir}, config)
     except Exception as e:
         logger.warning(f"notify 加载/调用失败，跳过任务完成通知（不中断）: {e}")
+    # ADR-027 D2：管线结束即人工门的进入——审查待审，或失败待人、阻断。只留痕并投 on_gate；
+    # Orca 投影由上面同一个时刻的任务级事件承担。
+    try:
+        from . import orca_bridge as _orca
+        _orca.on_pipeline_end(task_dir, meta, event, results_map.values(), config)
+    except Exception as e:
+        logger.warning(f"[orca] 管线结束的门事件处理失败（忽略）: {e}")
 
 
 def _run_pipeline(*args, **kwargs) -> None:

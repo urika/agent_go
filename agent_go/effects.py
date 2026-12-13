@@ -172,11 +172,12 @@ def register(kind: str, handler: Handler, *, max_attempts: Optional[int] = None,
 def _handler_for(kind: str) -> Optional[Dict[str, Any]]:
     with _handlers_lock:
         spec = _handlers.get(kind)
-    if spec is None and kind == "notify":
+    if spec is None and kind in ("notify", "orca"):
         # 懒加载：显式取处理器并注册（即使 notify 已在 sys.modules 中、导入副作用不再执行）。
+        # 通知与 Orca 投影（ADR-027）两个处理器一起注册，Web 台与 `effects drain` 不必先 import notify。
         try:
-            from .notify import _handle_notify_effect
-            register("notify", _handle_notify_effect)
+            from .notify import register_effects
+            register_effects()
         except Exception:  # pragma: no cover — 导入失败视为无处理器
             pass
         with _handlers_lock:

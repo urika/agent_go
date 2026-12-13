@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -170,6 +171,28 @@ def _run_cli(argv: list[str], timeout: float = 180) -> dict[str, Any]:
     }
 
 
+def _start_drain_timer(interval: Optional[float] = None) -> Optional[threading.Thread]:
+    """启动持久副作用队列的定时补投线程（ADR-027 D12）；用不上时返回 None，不启动线程。
+
+    停靠中的任务不会再触发 run 或 resume，Web 台是它唯一的补投触发点：首次投递失败的
+    提醒靠这里重送。只在出站投影与持久队列都开着时启动；线程是 daemon，随进程结束。
+    """
+    from . import effects, orca_bridge
+    config = load_config()
+    if not orca_bridge.projection_events(config) or not effects.enabled(config):
+        return None
+    period = orca_bridge.DRAIN_INTERVAL_SEC if interval is None else float(interval)
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(period):
+            effects.drain()
+
+    thread = threading.Thread(target=loop, name="agent-go-effects-drain", daemon=True)
+    thread.start()
+    return thread
+
+
 def serve_web(host: str = "127.0.0.1", port: int = 8091,
               token: Optional[str] = None,
               viewer_token: Optional[str] = None) -> None:
@@ -204,6 +227,12 @@ def serve_web(host: str = "127.0.0.1", port: int = 8091,
         if n:
             console.print(f"🛑 web 关闭：已终止 {n} 个托管任务进程（SIGINT 收尾）")
 
+    if _start_drain_timer() is not None:
+        from .orca_bridge import DRAIN_INTERVAL_SEC
+        console.print(f"⏱️  Orca 投影已启用：每 {DRAIN_INTERVAL_SEC} 秒补投一次持久副作用队列")
+    if not token and _orca_write_lock():
+        console.warning("⚠️ Orca 整合已启用但没有配置 --admin-token：Web 台的写操作一律返回 403。"
+                        "用 agent_go web --admin-token <token> 启动。")
     console.print(f"🌐 agent_go web 观察平台: http://{host}:{port}")
     if token:
         console.print("🔐 token 鉴权已启用（Authorization: Bearer <token>）")
@@ -213,6 +242,15 @@ def serve_web(host: str = "127.0.0.1", port: int = 8091,
     except KeyboardInterrupt:
         console.print("\n⏹️  web 服务已停止")
         httpd.server_close()
+
+
+def _orca_write_lock() -> bool:
+    """出站或入站任一开启（ADR-027 D4 第三道闸的启动提示用）。读不到配置按未启用处理。"""
+    try:
+        from . import orca_bridge
+        return orca_bridge.integration_enabled(load_config())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def main(args: Any = None) -> None:  # CLI 入口

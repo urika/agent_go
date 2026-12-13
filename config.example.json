@@ -27,6 +27,7 @@
     "max_plan_iterations": 5,
     "notify_on_complete": true,
     "notify_command": "",
+    "web_confirm_timeout_sec": 1800,
     "max_plan_repairs": 1,
     "plan_preflight_repair_enabled": true
   },
@@ -114,6 +115,12 @@
     "base_backoff_seconds": 2,
     "max_backoff_seconds": 300,
     "db_path": ""
+  },
+  "orca": {
+    "_comment": "ADR-027 Orca 交互面整合：三个开关互相独立，默认全关＝整合前的行为。enabled＝出站（门事件留痕、投影到 Orca 卡片、重放、链接回投；要求 effects.enabled=true）；inbound_enabled＝入站（是否接受来源为 Orca 的运行，AGENT_GO_ORIGIN 以 orca 开头）；第三个开关是 MCP 实例的环境变量 AGENT_GO_MCP_EXPOSURE=full|readonly。gate_timeout_sec＝来源为 Orca 的运行每道停靠的上限（秒）",
+    "enabled": false,
+    "inbound_enabled": false,
+    "gate_timeout_sec": 28800
   },
   "issues": {
     "_comment": "Problem ↔ Issue 联动（A6 默认关；run --track-issues 或 agent_go issues sync --yes 才外发）。platform: github（默认）|gitlab；gitlab_project 仅 platform=gitlab 时需要（如 \"group/repo\"，缺失则整批跳过并告警）",

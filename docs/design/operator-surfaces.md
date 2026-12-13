@@ -14,6 +14,7 @@
 | Web 操作台 | 人（浏览器） | `agent_go web [--port 8091]` | 观测、启动/恢复/取消、Plan 确认、验收测试人审、审查决策、merge/PR、看板、配置中心 | 不直接改代码；不支持批量清理 UI；写操作受角色限制 |
 | MCP 服务面 | 外部 Agent/宿主 | `agent_go mcp`（stdio）或 `mcp --http` | 7 个工具覆盖任务全生命周期 + 7 Resources + 3 Prompts | 不暴露完整 CLI；工具面封闭（新能力走 Resource 或扩 action） |
 | CLI | 人 / 脚本 | `agent_go <cmd>` | 全部能力，含 Web/MCP 未覆盖的批量与运维命令 | merge 无交互提示，调用命令本身即审批 |
+| Orca 卡片（投影面，默认关） | 人（Orca 桌面） | 仓库主检出卡片的评论／看板状态／未读 | 看到任务停靠、失败、待评审，经评论里的深链回到 Web 台处理 | 不能在 Orca 里批准；不是状态来源；agent_go 不读它（ADR-027） |
 
 **人工例外点只有三个**：Plan 确认（`plan_confirm`）、失败审查（`failure_review`）、merge 决策（`merge`）。
 定义见 `responsibility_registry.HUMAN_EXCEPTION_ENDPOINTS`，可用 `agent_go registry <task>` 查询。
@@ -86,6 +87,9 @@ agent_go mcp --http --host 127.0.0.1 --port 8090
 - 沙箱：`AGENT_GO_MCP_ALLOWED_REPOS`（glob allowlist，缺省仅 server cwd）与
   `AGENT_GO_MCP_MAX_CONCURRENT`（默认 3）。这是唯一安全边界，默认收紧。
 - 每个工具调用都会 spawn `python -m agent_go --json <cmd> … --yes` 子进程，任务不随 MCP 会话退出而终止。
+- 批准守卫（ADR-027 D4）：启动环境 `AGENT_GO_MCP_EXPOSURE=readonly` 的实例裁到动作——`cancel_task`
+  与 `review_task` 的 `approve`、`acceptance_review` 返回 `AGENT_GO_MCP_READONLY`；`run_task` 强制
+  `confirm_mode=web`（实际停在 Plan 门）；驳回与要求修改仍可用。默认 `full`，等于现状。
 
 工具面（**封闭 7 件**，`tests/test_mcp_server.py` 断言名称与数量）：
 
@@ -121,6 +125,7 @@ Prompts（3）：`diagnose_failure`、`review_and_decide`、`resume_or_restart`�
 - 模型与配置：`model`（P0 只读）/ `models` / `config` / `router`
 - 评测：`eval …`
 - 服务：`web` / `mcp`
+- Orca 投影（ADR-027，默认关）：`orca project`（重放卡片字段）/ `orca metrics`（三项度量）/ `orca smoke`（命令面冒烟，只读）
 - 扩展：`commands/` 插件自动注册（ADR-021）
 
 人机在环节制：

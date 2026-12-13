@@ -13,7 +13,7 @@ Guidance for AI coding agents working in this repository. This file keeps only c
 
 ## Project Overview
 
-agent_go is a modular Python CLI tool (93 modules, ~46,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
+agent_go is a modular Python CLI tool (117 modules, ~60,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
 
 ## Tech Stack & Build
 
@@ -43,6 +43,7 @@ agent_go review --task <task-id>                                      # aggregat
 agent_go eval bench --suite golden                                    # model benchmark
 agent_go rules list / show / validate / replay / promote              # rule set pipeline CLI
 agent_go web --port 8091                                              # Web 操作台
+agent_go orca project --task <task-id> --dry-run                      # Orca 卡片字段重放（整合默认关；ADR-027）
 ```
 
 **Subcommand registry** (ADR-021): new subcommands go in `agent_go/commands/*.py` — implement `register(subparsers, dispatch_map)` and they're auto-discovered. **Zero cli.py modification needed** (self-dev safe path).
@@ -95,6 +96,7 @@ Full text: `docs/design/runtime-design-decisions.md`.
 - **Output abstraction**: all user-facing output via `Console` class — no bare `print()`.
 - **Sandbox**: interactive path prefers `greywall --watch --` (观察期全放行全记录); headless always runs native `claude -p`.
 - **谦逊层 (H1-H4)**: orthogonal observation of blind spots (`meta.json blind_spots`), layer attribution, cross-task Problem memory (`~/.agent_go/problems.jsonl`); trust metrics (#49) gate phase-D autonomy.
+- **Orca 整合 (ADR-027)**: one-way projection of gate/task state onto Orca repo cards (comment / board status / unread) with a deep link back to the Web console — agent_go never reads Orca state and never messages its orchestration. Three independent switches (`orca.enabled`, `orca.inbound_enabled`, `AGENT_GO_MCP_EXPOSURE`) all default off (= status quo); approval guards (MCP exposure / CLI approve refusal for Orca-origin processes / Web write auth) stop agents from approving by accident — misuse prevention, not adversary prevention. Requires `effects.enabled=true` for delivery retries.
 
 ## Code Style
 
@@ -108,7 +110,7 @@ Full text: `docs/design/runtime-design-decisions.md`.
 ## Testing
 
 ```bash
-pytest tests/                       # 2863 tests (115 files); --tb=short via pyproject addopts
+pytest tests/                       # 4404 tests (179 files); --tb=short via pyproject addopts
 pytest tests/ -k "not integration"  # unit tests only
 pytest tests/test_format_commit.py::TestFormatCommitChinese::test_feat_add
 ```
@@ -116,6 +118,7 @@ pytest tests/test_format_commit.py::TestFormatCommitChinese::test_feat_add
 - Integration tests mock all external deps (`generate_plan`, `run_subtask`, `_run_headless`, `subprocess.run`) — no real LLM/Claude/Git needed.
 - Shared fixtures (`logger`, `temp_dir`, `sample_plan`, `minimal_plan`) live in `tests/conftest.py`.
 - Custom marker `@pytest.mark.flaky` is registered (annotation only, no rerun mechanism).
+- **评测隔离（ADR-027 D10）**：`eval_suite/fixtures/*` 不得被 Orca 采用为 agent 工作区，也不接收投影——worker 的任务解答曾落进 fixture 源检出并被收进提交（来历未查明；2026-12-13 已复位，`f756024`）。约束力在机器面（`orca adopt`／`submit` 拒绝、投影跳过、`orca precheck` 的干净项），这一句只是提醒。测试同样不要往 `eval_suite/fixtures/` 里写东西。
 - CI (`.github/workflows/test.yml`, push/PR to main): `pytest tests/ -q` → `agent_go eval gate --baseline 0.05` ($/pass release gate; passes automatically with no data) → ruff → mypy, on Python 3.9.
 
 ## Security Considerations
@@ -138,8 +141,8 @@ Full checklist with examples: `docs/design/code-review-checklist.md`.
 ## File Organization
 
 ```
-agent_go/           # 93 Python modules (~46,000 lines); catalog: docs/design/module-catalog.md
-tests/              # 116 test files, 3225 tests; fixtures in conftest.py
+agent_go/           # 117 Python modules (~60,000 lines); catalog: docs/design/module-catalog.md
+tests/              # 179 test files, 4404 tests; fixtures in conftest.py
 eval_suite/         # eval bench suite: golden_tasks/ m3_tasks/ phaseD_tasks/ fixtures/ baselines/, results_*.jsonl
 docs/design/        # Design docs + reference docs split out of AGENTS.md (see top table); adr/ for ADRs
 docs/archive/       # Historical code review records

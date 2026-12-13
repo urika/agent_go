@@ -121,6 +121,10 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
             return self._auth_guard_trusted_header(required)
         role = self._auth_role(query)
         if role == "open":
+            if required == "admin" and self._orca_write_lock():
+                self._reply_json(403, {"error": "forbidden: Orca 整合已启用，写操作必须带 admin token"
+                                                "（agent_go web --admin-token <token>）；只读不受影响"})
+                return False
             return True
         if role == "":
             self._reply_json(401, {"error": "unauthorized"})
@@ -130,10 +134,32 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
             return False
         return True
 
+    def _orca_write_lock(self) -> bool:
+        """出站或入站任一开启时，没配 token 的开放模式不再放行写操作（ADR-027 D4 第三道闸）。
+
+        整合默认全关，开放模式与整合前完全一致。配置按文件 mtime 缓存；读不到按未启用处理。
+        """
+        try:
+            root = _root()
+            sig: Any = ("mtime", str(root.CONFIG_PATH), root.CONFIG_PATH.stat().st_mtime_ns)
+        except (OSError, AttributeError):
+            sig = ("none",)
+        cache = WebHandler._orca_lock_cache
+        if cache.get("sig") != sig:
+            locked = False
+            try:
+                from .orca_bridge import integration_enabled
+                locked = integration_enabled(_root().load_config())
+            except Exception as exc:  # noqa: BLE001 — 配置读取失败不阻断服务，按未启用处理
+                logger.warning("[orca] 读取整合开关失败（按未启用处理）: %s", exc)
+            cache.update(sig=sig, on=locked)
+        return bool(cache.get("on"))
+
     # ── ADR-016 ENT-1：trusted_header 模式 RBAC 守卫 ─────────
 
     # identity_mode 读取缓存（按 config 文件 mtime 失效；server.identity_mode 属性优先）
     _identity_mode_cache: dict = {"sig": None, "mode": "token"}
+    _orca_lock_cache: dict = {"sig": None, "on": False}
 
     def _identity_mode(self) -> str:
         """身份模式解析：server.identity_mode 属性（测试/部署注入）> config web.identity_mode。

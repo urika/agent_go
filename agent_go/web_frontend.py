@@ -277,7 +277,12 @@ async function api(path) {
       const t = prompt('🔐 服务器启用了 token 鉴权，请输入 token：');
       if (t) { authToken = t; sessionStorage.setItem('agent_go_token', t); continue; }
     }
-    if (!r.ok) throw new Error('HTTP '+r.status);
+    if (!r.ok) {
+      // 带上服务端给的原因（例如 Orca 整合启用后写操作需要 admin token 的 403）
+      let detail = '';
+      try { detail = (await r.json()).error || ''; } catch (e) {}
+      throw new Error('HTTP '+r.status+(detail ? ': '+detail : ''));
+    }
     return r.json();
   }
   throw new Error('HTTP 401');
@@ -2746,15 +2751,28 @@ document.getElementById('searchInput').addEventListener('input', renderTasks);
 document.querySelectorAll('.nav-tab').forEach(tab => {
   tab.addEventListener('click', () => switchView(tab.dataset.view));
 });
+// 任务深链（ADR-027）：#task=<task-id> → 任务视图并按任务号过滤。Orca 卡片评论里的链接指向这里。
+function openTaskDeepLink() {
+  const h = location.hash || '';
+  if (!h.startsWith('#task=')) return false;
+  let id = h.slice(6).trim();
+  try { id = decodeURIComponent(id); } catch (e) {}
+  const box = document.getElementById('searchInput');
+  if (box) box.value = id;
+  statusFilter = 'all';
+  switchView('tasks').then(renderTasks);
+  return true;
+}
 // 排障页深链：hash 变化指向 #troubleshoot 时切入排障视图
 window.addEventListener('hashchange', () => {
+  if (openTaskDeepLink()) return;
   if ((location.hash || '').startsWith('#troubleshoot') && currentView !== 'troubleshoot') {
     switchView('troubleshoot');
   }
 });
 bindKanbanKeyboard();
 if ((location.hash || '').startsWith('#troubleshoot')) switchView('troubleshoot');
-else loadTasks();
+else if (!openTaskDeepLink()) loadTasks();
 connectSSE();
 </script>
 </body>

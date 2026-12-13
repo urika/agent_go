@@ -346,12 +346,58 @@ GoalInjector.cleanup(worktree)             → 清理注入文件
 ## notify.py — 多通道事件通知 (M1)
 
 ```
-notify_event(event, context, config)   → 唯一入口：on_complete/on_failed/on_blocked
+notify_event(event, context, config)   → 唯一入口：on_complete/on_failed/on_blocked/subtask_failed
+                                        + on_gate（人工门，ADR-027 D2：只投给显式列了它的通道）
   ── _resolve_notify_config()          → notify 块解析 + behavior.notify_* 兼容层
   ── build_payload()                   → 聚合 failure_reason/metering/.preserved（白名单字段）
   ── desktop / webhook / command 通道   → webhook 支持 generic/slack/dingtalk/wecom/ntfy
   ── ${VAR} 环境变量插值、https 校验、超时重试、故障隔离
+  ── command 配方变量：{gate_kind} {gate_phase} {deep_link} {payload_file}（临时文件，内容是
+     出站信封 projection/v1，projection_envelope()）
+  ── 通道类型 orca：只用来挑投影的事件；投影本身走 notify.orca effect，见 orca_bridge.py
 ```
+
+## orca_bridge.py — Orca 交互面整合（ADR-027，默认全关）
+
+三个互相独立的开关：`orca.enabled`（出站）、`orca.inbound_enabled`（入站）、
+环境变量 `AGENT_GO_MCP_EXPOSURE`（MCP 暴露面，在 mcp_server.py）。全关时本模块不调用 orca 命令、
+不写留痕，既有调用形态不变。
+
+```
+-- 门事件（D2）：留痕 events.jsonl，再投 on_gate（经 effects 或内联）
+gate_event(task_dir, task_id, kind, phase, config, *, done, total, sub_id, repo, task, decision, log)
+park_hook(task_dir, config, *, kind, total, task, repo, log) → web_confirm 的回调；关闭时 None
+park_context(config, *, task, repo) → 停靠文件的附加字段 {repo, task}；关闭时 None
+park_kwargs(...)                              → 上面两者的打包；关闭时是空字典
+on_pipeline_end(task_dir, meta, event, results, config)   管线结束：审查待审／失败／阻断的进入
+on_review_decision(task_dir, task_id, decision, config)   审查决策落盘：评审门的解除
+on_resume(task_dir, task_id, config)                     resume 启动：失败／阻断门的解除
+-- 投影（D1）
+projection_events(config) → frozenset     出站投影覆盖哪些事件；总开关关闭时为空集
+card_fields(*, kind, phase, decision, label, counts, accepted) → (看板状态, 是否未读, 评论正文)
+project_event(event, context, config, event_ts=None)      失败抛 OrcaError 交给 effects 重试
+replay_task(task_dir, config, *, dry_run=False) → dict    重放；与逐事件投影共用 card_fields
+back_post_links(task_dir, config) → dict                 PR／issue 链接回投，同一条只挂一次
+-- 准入与守卫（D4／D5／D6／D9）
+origin(env=None) / parse_origin(value) / origin_block(env=None)
+run_refusal(config, flags, *, dirty, origin_value) → str|None   run 的准入
+approval_refused(action, origin_value) → str|None               CLI 批准闸
+mcp_exposure(env=None) → "full"|"readonly"
+-- 度量与冒烟
+gate_metrics(task_dirs) → dict             人工介入时长／超时取消数／投递成功率／投影延迟
+smoke(repo="") → dict                      命令面冒烟，只读
+```
+
+数据契约（只增不改）：
+
+- `events.jsonl` 新增三类行：`gate_raised`／`gate_cleared`／`gate_timeout`
+  （白名单 `task_id, sub_id, gate_kind, event, gate_seq, ts, done, total, deep_link`，不带任务文本）、
+  `orca_projection`（`event, ok, latency_ms, error`）、`orca_reference`（`url`）。
+- 幂等键：人工门 `<task_id>:<gate_kind>:<gate_seq>`；其余事件沿用通知的内容键加 `:orca`。
+- `meta.json` 可选键 `origin`（ADR-027 D5）：来源为 Orca 的运行才出现。
+- `pending_confirmation.json` 可选顶层键 `repo`、`task`：仅在出站开启时写入，重放靠它们认出仍在停靠的任务。
+- effects 新增 kind `orca`（处理器 `_handle_orca_effect`）；处理器抛 `effects.Discard` 表示「不再重试」，
+  该行标为 dead 并保留。
 
 ## eval.py — 离线评估
 
@@ -428,6 +474,7 @@ RESOURCES = [Task List, Task Summary, Latest Plan, Metering Data, Recent Log, Re
 PROMPTS = [diagnose_failure, review_and_decide, resume_or_restart]
   ── spawn agent_go 子进程，解析 stdout JSONL → notifications/progress
   ── repo allowlist (AGENT_GO_MCP_ALLOWED_REPOS) fail-closed
+  ── AGENT_GO_MCP_EXPOSURE=readonly：裁到动作的批准守卫（ADR-027 D4，见 operator-surfaces）
   ── wait=true 流式；wait=false 异步返回 task_id 轮询
 ```
 

@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,7 @@ _FAILURE_REASON_MAX = 500   # IM 消息上限保护，超出截断并标注 trun
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _DEFAULT_TIMEOUT = 5
 _DEFAULT_RETRY = 1
+SCHEMA_PROJECTION = "projection/v1"   # 出站信封（需求文档 §10.2）
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -87,9 +89,45 @@ def _parse_created(created: str) -> Optional[float]:
         return None
 
 
+def _gate_payload(context: dict[str, Any]) -> dict[str, Any]:
+    """on_gate 的 payload（ADR-027 D2）：与任务级事件同构，门的信息收在 gate 段。
+
+    上下文是扁平字段——停靠发生时任务还没有 meta.json，拿不到完整 meta。
+    """
+    gate = {
+        "kind": str(context.get("gate_kind") or ""),
+        "phase": str(context.get("phase") or ""),
+        "seq": int(context.get("gate_seq") or 0),
+        "decision": str(context.get("decision") or ""),
+        "since": str(context.get("since") or ""),
+        "deep_link": str(context.get("deep_link") or ""),
+    }
+    return {
+        "event": "on_gate",
+        "task_id": str(context.get("task_id") or ""),
+        "task": str(context.get("task") or ""),
+        "repo": str(context.get("repo") or ""),
+        "status": "",
+        "subtask_id": str(context.get("subtask_id") or ""),
+        "subtasks": {"total": int(context.get("total") or 0),
+                     "completed": int(context.get("done") or 0), "failed": 0, "blocked": 0},
+        "gate": gate,
+        "duration_sec": 0,
+        "failures": [],
+        "preserved_worktrees": [],
+        "cost": {"total_usd": 0.0, "by_role": {}},
+        "task_dir": str(context.get("task_dir") or ""),
+        "ts": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
 def build_payload(event: str, context: dict[str, Any]) -> dict[str, Any]:
     """组装通用 payload（字段白名单制，不接受 config 扩展字段）。"""
     meta = context.get("meta", {})
+
+    # ADR-027 D2：人工门事件
+    if event == "on_gate":
+        return _gate_payload(context)
 
     # S6: subtask_failed 事件走独立路径（无完整 results_map）
     if event == "subtask_failed":
@@ -187,12 +225,68 @@ def build_payload(event: str, context: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def projection_envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    """出站信封 ``projection/v1``（需求文档 §10.2）：由 notify payload 与 stage 派生，``schema_version`` 必带。
+
+    给配方命令的 ``{payload_file}`` 用。它只是 payload 的另一种排列：字段更少更稳，
+    不含 payload 与任务 meta 之外的信息。``gate`` 只在人工门事件里有，其余为 null。
+    """
+    gate = payload.get("gate")
+    if not isinstance(gate, dict):
+        gate = {}
+    task_dir = Path(str(payload.get("task_dir") or "."))
+    origin = None
+    try:
+        origin = json.loads((task_dir / "meta.json").read_text(encoding="utf-8")).get("origin")
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        seq = sum(1 for line in (task_dir / "events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip())
+    except OSError:
+        seq = 0
+    return {
+        "schema_version": SCHEMA_PROJECTION,
+        "event": payload.get("event", ""),
+        "task_id": payload.get("task_id", ""),
+        "status": payload.get("status", ""),
+        "subtasks": dict(payload.get("subtasks") or {}),
+        "gate": ({"kind": gate.get("kind", ""), "since": gate.get("since", ""),
+                 "deep_link": gate.get("deep_link", "")} if gate else None),
+        "duration_sec": payload.get("duration_sec", 0),
+        "cost_usd": (payload.get("cost") or {}).get("total_usd", 0.0),
+        "preserved_worktrees": [{"subtask_id": p.get("subtask_id", ""), "branch": p.get("branch", "")}
+                                for p in payload.get("preserved_worktrees") or []],
+        "origin": origin,
+        "seq": seq,
+        "ts": payload.get("ts", ""),
+    }
+
+
+def _write_payload_file(envelope: dict[str, Any]) -> str:
+    """把出站信封写进只有本用户可读的临时文件（ADR-027 D1：payload 走临时文件）。写不了返回空串。"""
+    try:
+        fd, path = tempfile.mkstemp(prefix="agent_go_payload_", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(envelope, handle, ensure_ascii=False)
+        return path
+    except OSError as exc:
+        logger.warning(f"通知 payload 临时文件写入失败: {exc}")
+        return ""
+
+
 def _summary_line(payload: dict[str, Any]) -> str:
     c = payload["subtasks"]
     event = payload["event"]
     if event == "subtask_failed":
         return (f"❌ agent_go {payload['task_id']}: 子任务「{payload.get('subtask_title', '')}」失败"
                 f" — {payload.get('failure_reason', '')[:120]}")
+
+    if event == "on_gate":
+        gate = payload.get("gate") or {}
+        phase = str(gate.get("phase") or "")
+        state = {"raised": "待处理", "cleared": "已继续", "timeout": "已超时取消"}.get(phase, phase)
+        return (f"🔔 agent_go {payload['task_id']}: {state}（{gate.get('kind', '')}） "
+                f"{c['completed']}/{c['total']} {gate.get('deep_link') or ''}").strip()
 
     icon = {"on_complete": "🎉", "on_failed": "❌", "on_blocked": "🔗"}.get(event, "🤖")
     parts = [f"{icon} agent_go {payload['task_id']}: {payload['status']} "
@@ -324,6 +418,9 @@ def _send_command(payload: dict[str, Any], channel: dict[str, Any], timeout: int
     if not cmd_tpl:
         return
     c = payload["subtasks"]
+    gate = payload.get("gate")
+    if not isinstance(gate, dict):
+        gate = {}
     safe_vars = {
         "event": payload["event"],
         "task_id": payload["task_id"],
@@ -335,16 +432,29 @@ def _send_command(payload: dict[str, Any], channel: dict[str, Any], timeout: int
         "duration_sec": payload["duration_sec"],
         "cost_usd": payload["cost"]["total_usd"],
         "message": _summary_line(payload),
+        # 人工门（ADR-027）：种类与阶段是固定枚举，深链是系统生成的地址
+        "gate_kind": str(gate.get("kind") or ""),
+        "gate_phase": str(gate.get("phase") or ""),
+        "deep_link": str(gate.get("deep_link") or ""),
     }
+    # payload 走临时文件（ADR-027 D1）：配方从文件读完整信封，内容不拼进命令行
+    payload_path = _write_payload_file(projection_envelope(payload)) if "{payload_file}" in cmd_tpl else ""
+    safe_vars["payload_file"] = payload_path
     try:
         formatted = cmd_tpl.format(**safe_vars)
+        if payload_path:
+            logger.info(f"通知 payload 已写入临时文件: {payload_path}")
+        subprocess.run(shlex.split(formatted), capture_output=True, timeout=timeout)
     except (KeyError, IndexError, ValueError) as e:
         logger.warning(f"通知命令模板变量错误: {e}")
-        return
-    try:
-        subprocess.run(shlex.split(formatted), capture_output=True, timeout=timeout)
     except Exception as e:
         logger.debug(f"自定义通知命令失败: {e}")
+    finally:
+        if payload_path:
+            try:
+                os.unlink(payload_path)
+            except OSError:
+                pass
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -367,11 +477,32 @@ def _handle_notify_effect(payload: dict[str, Any], config: dict[str, Any]) -> No
     _deliver_event(event, context, config)
 
 
+def _orca_active(event: str, config: dict[str, Any]) -> bool:
+    """这条事件要不要投影到 Orca（ADR-027 D1）。整合关闭时恒为 False。"""
+    from . import orca_bridge
+    return event in orca_bridge.projection_events(config)
+
+
+def _enqueue_orca(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
+    """投影单独成一个 effect kind：投影失败重试时不重发其他通道，其他通道失败也不拖住投影。"""
+    from . import orca_bridge
+    event_ts = context.get("event_ts")
+    try:
+        effects.enqueue("orca", orca_bridge.effect_key(event, context),
+                        {"event": event, "context": context,
+                         "event_ts": int(event_ts) if event_ts else int(time.time() * 1000)},
+                        config=config)
+    except Exception as exc:  # noqa: BLE001 — 入队失败只告警：不让已入队的通知退回内联而重发
+        logger.warning("Orca 投影入队失败（忽略）: %s", exc)
+
+
 def notify_event(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
     """派发通知事件。任何通道失败都不影响调用方。
 
     P0（ADR-023）：`effects.enabled=true` 时先入持久队列再投；投递成功才出队，
     崩溃后由 run/resume 或 `agent_go effects drain` 补投。关闭时走原内联路径。
+
+    ADR-027：Orca 投影与通知是否开启无关，经持久队列时单独入一行（kind=orca）。
     """
     if effects.enabled(config):
         try:
@@ -380,14 +511,39 @@ def notify_event(event: str, context: dict[str, Any], config: dict[str, Any]) ->
         except Exception as exc:  # noqa: BLE001 — 入队失败退回内联，绝不丢通知
             logger.warning("通知入队失败，退回内联投递: %s", exc)
         else:
+            if _orca_active(event, config):
+                _enqueue_orca(event, context, config)
             effects.drain(config=config)
             return
     _deliver_event(event, context, config)
+    _deliver_orca(event, context, config)
+
+
+def _deliver_orca(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
+    """内联路径的 Orca 投影：失败只告警。经持久队列的投递由 _handle_orca_effect 负责重试。"""
+    from . import orca_bridge
+    try:
+        orca_bridge.project_event(event, context, config)
+    except Exception as e:  # noqa: BLE001 — 故障隔离：投影失败绝不阻断管线
+        log_event(logger, "notify_error", {"type": "orca", "error": str(e)[:200]})
+
+
+def _handle_orca_effect(payload: dict[str, Any], config: dict[str, Any]) -> None:
+    """effect 处理器：投影到 Orca 卡片。失败上抛，由 effects 退避重试（ADR-027 D1）。"""
+    from . import orca_bridge
+    event = str(payload.get("event") or "")
+    context = payload.get("context")
+    if not event or not isinstance(context, dict):
+        return
+    if not orca_bridge.projection_events(config):
+        # 出站开关关了：滞留的投影行既不重试也不悄悄删掉，标为 dead 留档（ADR-027 D9）
+        raise effects.Discard("orca.enabled=false")
+    orca_bridge.project_event(event, context, config)
 
 
 def _deliver_event(event: str, context: dict[str, Any], config: dict[str, Any]) -> None:
     """内联投递（原 notify_event 主体；effect 处理器复用此函数）。"""
-    if event not in EVENTS:
+    if event not in EVENTS and event != "on_gate":
         logger.debug(f"未知通知事件: {event}")
         return
     cfg = _resolve_notify_config(config)
@@ -403,9 +559,16 @@ def _deliver_event(event: str, context: dict[str, Any], config: dict[str, Any]) 
     timeout = cfg["timeout_sec"]
     for channel in cfg["channels"]:
         try:
-            if event not in channel.get("events", EVENTS):
-                continue
             ctype = channel.get("type", "")
+            if ctype == "orca":
+                continue  # orca 通道由 _deliver_orca 统一投影，不走逐通道循环
+            subscribed = channel.get("events", EVENTS)
+            if event == "on_gate":
+                # 人工门事件只投给显式声明了它的通道：默认通道集不变，现状不受影响
+                if "on_gate" not in (subscribed or []):
+                    continue
+            elif event not in subscribed:
+                continue
             if ctype == "desktop":
                 _send_desktop(payload, timeout)
             elif ctype == "webhook":
@@ -419,5 +582,16 @@ def _deliver_event(event: str, context: dict[str, Any], config: dict[str, Any]) 
             log_event(logger, "notify_error", {"type": channel.get("type", "?"), "error": str(e)[:200]})
 
 
-# effects 懒加载处理器：drain 时若 kind=notify 且未注册，会 import 本模块触发注册。
-effects.register("notify", _handle_notify_effect)
+def register_effects() -> None:
+    """向 effects 注册通知与 Orca 投影两个处理器（重复注册覆盖旧配置，后注册者生效）。
+
+    导入本模块即注册；effects.drain 遇到未注册的 notify／orca 行时也会调它——
+    Web 台与 `agent_go effects drain` 不必先 import notify。
+    """
+    effects.register("notify", _handle_notify_effect)
+    # Orca 投影（ADR-027 D1）：单次命令超时 15 秒，失败指数退避重试。
+    effects.register("orca", _handle_orca_effect, max_attempts=5, base_backoff_seconds=5,
+                     max_backoff_seconds=300)
+
+
+register_effects()

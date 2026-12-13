@@ -44,6 +44,7 @@ DEFAULT_CONFIG = {
         "max_plan_repairs": 1,                # Plan preflight 自动修订上限
         "notify_on_complete": True,          # 任务完成时发桌面通知（macOS osascript）
         "notify_command": "",                # 自定义通知命令，如 "curl -X POST ..."
+        "web_confirm_timeout_sec": 1800,     # --confirm-mode web 每道停靠的上限（秒）；ADR-027 D3，默认即原 30 分钟
     },
     "verification": {
         "max_retries": 3,               # 验证失败后最大修复重试次数
@@ -165,6 +166,15 @@ DEFAULT_CONFIG = {
         "base_backoff_seconds": 2,      # 首次退避（秒），此后翻倍
         "max_backoff_seconds": 300,     # 单次退避上限（秒）
         "db_path": "",                  # 空＝~/.agent_go/effects.sqlite3；可指到独立盘
+    },
+    # ADR-027：Orca 交互面整合。三个开关互相独立，默认全关＝整合前的行为。
+    #   orca.enabled          出站：门事件留痕、投影到 Orca 卡片、重放、链接回投（要求 effects.enabled=true）
+    #   orca.inbound_enabled  入站：是否接受来源为 Orca 的运行（AGENT_GO_ORIGIN 以 orca 开头）
+    #   第三个开关是 MCP 实例的环境变量 AGENT_GO_MCP_EXPOSURE=full|readonly，不在配置里。
+    "orca": {
+        "enabled": False,               # 出站总开关（默认关）
+        "inbound_enabled": False,       # 入站总开关（默认关）
+        "gate_timeout_sec": 28800,      # 来源为 Orca 的运行每道停靠的上限（秒），默认 8 小时
     },
     "issues": {
         "enabled": False,          # 总开关（run --track-issues 可对单次运行开启）

@@ -41,6 +41,7 @@ API key 解析优先级：环境变量 `AGENT_GO_API_KEY` > `config.json` `plan_
 | 20 | `mcp_servers` | — | 外部 MCP server 配置 |
 | 20a | `mcp_client` | `tool_mode: "proxy"` | MCP 消费层工具注入模式（T08 代理工具模式） |
 | 21 | `knowledge` | `enabled: false` | C4 KnowledgeStore A/B 臂 + 葬礼回写质量 |
+| 21c | `orca` | `enabled: false` | Orca 交互面整合（ADR-027）：出站投影／入站开关／Orca 来源的停靠上限 |
 
 ---
 
@@ -91,6 +92,7 @@ Plan 生成专用 API 配置。非空时**完全覆盖** `plan_api`（Planner �
 | `max_plan_repairs` | int | `1` | 预修复最大次数（防循环） |
 | `notify_on_complete` | bool | `true` | 任务完成时发送通知 |
 | `notify_command` | str | `""` | 自定义通知命令（覆盖内置通知通道） |
+| `web_confirm_timeout_sec` | int | `1800` | `--confirm-mode web` 每道停靠的上限（秒/道），超时按取消处理。默认值即原 30 分钟（ADR-027 D3） |
 
 ---
 
@@ -549,6 +551,47 @@ C4 KnowledgeStore：修复重试时向 repair prompt 注入跨任务历史经验
 
 > 触发器放权档位 `accept_mode` 属于 `~/.agent_go/triggers.json`（不是 `config.json`）：
 > `auto`（默认）/`observe`（只写 `triggers_decisions.jsonl`，不建卡）/`off`；非法值 fail-safe 落 `observe`。
+
+---
+
+## 21c. `orca`（Orca 交互面整合，ADR-027，默认关）
+
+agent_go 把任务状态**单向投影**到 Orca 的仓库卡片（评论、看板状态、未读）：不读 Orca 的状态，
+不向 Orca 的编排发消息，Orca 里也没有批准动作——卡片评论带深链，回到 Web 台处理。
+三个互相独立的开关默认全关，等于整合前的行为。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `false` | 出站总开关：门事件留痕、投影、重放、链接回投、停靠时探测 Web 台。要求 `effects.enabled=true`——`run` 启动时两者不一致即报配置错误并退出 |
+| `inbound_enabled` | bool | `false` | 入站总开关：是否接受来源为 Orca 的运行（`AGENT_GO_ORIGIN` 以 `orca` 开头）。关闭时这类 `run` 一律拒绝 |
+| `gate_timeout_sec` | int | `28800` | 来源为 Orca 的运行每道停靠的上限（秒/道），默认 8 小时。非 Orca 来源看 `behavior.web_confirm_timeout_sec` |
+| `web_host` / `web_port` | str / int | `"127.0.0.1"` / `8091` | 可选覆盖（不在默认配置里）：深链与 Web 台探测使用的地址。Web 台换了端口而没设它，卡片上的深链会失效 |
+
+第三个开关不在配置里：MCP 实例的环境变量 `AGENT_GO_MCP_EXPOSURE=full|readonly`（默认 `full`，
+等于现状）。它不随 `orca.*` 变化——关掉整合不会把批准权放开。
+
+**与 notify 的关系**：
+
+- `notify.channels` 里的 `orca` 通道类型只用来挑事件（`events`，取值 `on_complete` / `on_failed` /
+  `on_blocked` / `subtask_failed` / `on_gate`）；没配就全投。投影本身不依赖通知是否开启。
+- 新增通知事件 `on_gate`（人工门：两道确认停靠的进入／解除／超时、评审待审、失败、阻断）。
+  它只投给 `events` 里显式列了 `on_gate` 的通道；既有通道的默认事件集不变。
+- command 配方新增变量：`gate_kind`、`gate_phase`、`deep_link`，以及 `{payload_file}`——一个临时
+  文件路径，内容是出站信封 `projection/v1`（`schema_version`、`event`、`task_id`、`status`、
+  `subtasks`、`gate{kind, since, deep_link}`、`duration_sec`、`cost_usd`、`preserved_worktrees`、
+  `origin`、`seq`、`ts`），用完即删。
+
+**环境变量**：
+
+| 变量 | 取值 | 作用 |
+|---|---|---|
+| `AGENT_GO_ORIGIN` | `orca:auto:<run_id>` / `orca:submit` / `orca:mcp` | 来源标记。`run` 启动时写进 `meta.json` 的 `origin`（`{system, mode, run_id, initiator, received_at}`），并作为责任登记的 `initiator`；子进程继承。不超过 128 字符、字符集 `[A-Za-z0-9._:-]`，不合法则不写并告警。未设置时这些键都不出现 |
+| `AGENT_GO_MCP_EXPOSURE` | `full`（默认）/ `readonly` | MCP 实例的暴露面。`readonly` 下：`cancel_task` 与 `review_task` 的 `approve`、`acceptance_review` 不可用；`run_task` 强制 `confirm_mode=web`；驳回与要求修改仍可用 |
+
+**批准守卫（ADR-027 D4，防误用，不防对抗）**：任何经 MCP 中转、或带 Orca 来源标记的调用都不能让
+人工门通过。CLI 的 `review --approve` 与 `merge` 在带 Orca 来源标记的进程里被拒（`EX_USAGE`）；
+`orca.enabled` 或 `orca.inbound_enabled` 为 true 时，Web 台的写操作必须带 admin token，没配则
+写操作返回 403，只读不受影响。
 
 ---
 

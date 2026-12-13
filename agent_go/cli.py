@@ -997,7 +997,16 @@ def _confirm_plan_channel(plan, config, repo, logger, iteration, task, plan_dir,
                 "commands": list(acceptance.get("commands") or []),
                 "notes": str(acceptance.get("notes") or ""),
             }
-        decision = web_confirm("plan", payload, plan_dir, logger, acceptance_state=acceptance_state)
+        # ADR-027 D2／D3：停靠的进入、解除、超时经回调留痕并投影；停靠上限按来源取
+        from . import orca_bridge
+        # 整合关闭时 park_kwargs 是空字典：调用形态与整合前完全一致
+        decision = web_confirm(
+            "plan", payload, plan_dir, logger, acceptance_state=acceptance_state,
+            timeout=orca_bridge.resolve_gate_timeout(config),
+            **orca_bridge.park_kwargs(
+                plan_dir, config, kind="plan",
+                total=len(plan.get("steps") or []) if isinstance(plan, dict) else 0,
+                task=task, repo=str(repo or ""), log=logger))
         if acceptance and acceptance_state:
             from . import spec_test as _st_web
             review = _st_web.sanitize_review(
@@ -1022,11 +1031,20 @@ def _confirm_plan_channel(plan, config, repo, logger, iteration, task, plan_dir,
                         acceptance=acceptance, acceptance_state=acceptance_state)
 
 
-def _confirm_subtasks_channel(subtasks, config, logger, task_dir=None):
-    """子任务确认通道分发（R5b）：web_confirm_subtasks 时走 web 文件协议。"""
+def _confirm_subtasks_channel(subtasks, config, logger, task_dir=None, task="", repo=""):
+    """子任务确认通道分发（R5b）：web_confirm_subtasks 时走 web 文件协议。
+
+    task、repo 只供人工门事件与停靠文件使用（ADR-027），不参与确认本身。
+    """
     if config.get("behavior", {}).get("web_confirm_subtasks") and task_dir:
+        from . import orca_bridge
         from .web_confirm import web_confirm
-        decision = web_confirm("subtasks", {"subtasks": subtasks}, task_dir, logger)
+        # ADR-027 D2／D3：停靠的进入、解除、超时经回调留痕并投影；停靠上限按来源取
+        decision = web_confirm(
+            "subtasks", {"subtasks": subtasks}, task_dir, logger,
+            timeout=orca_bridge.resolve_gate_timeout(config),
+            **orca_bridge.park_kwargs(task_dir, config, kind="subtasks", total=len(subtasks),
+                                      task=task, repo=repo, log=logger))
         if decision == "Y":
             logger.info("web 确认子任务：Y")
             return subtasks
@@ -1183,6 +1201,20 @@ def cmd_run(args=None):
             sys.exit(EX_SYSTEM)
         console.print("✓ git 初始化完成（本地，无 remote）")
 
+    # ADR-027 D6／D9：来源为 Orca 的运行过准入。必须排在未提交基线处理之前——
+    # 那段代码会 commit 人的改动，或进入交互式提问。来源不是 Orca 时只读一次环境变量。
+    from . import orca_bridge as _orca
+    if _orca.is_orca_origin(_orca.origin()):
+        _refusal = _orca.run_refusal(
+            load_config(config_path=getattr(args, "config", None)),
+            flags=("--force" if getattr(args, "force", False) else "",
+                   "--allow-dirty" if getattr(args, "allow_dirty", False) else "",
+                   "--baseline" if getattr(args, "baseline", False) else ""),
+            dirty=bool(get_dirty_files(repo)) if (repo / ".git").exists() else False)
+        if _refusal:
+            console.error(f"❌ {_refusal}")
+            sys.exit(EX_USAGE)
+
     # ── A3 未提交基线处理 ──
     # worktree 从 HEAD 创建，看不到主工作区未提交改动。启动时检测 dirty：
     #   --allow-dirty  → 显式允许，记录风险继续
@@ -1278,6 +1310,14 @@ def cmd_run(args=None):
         except PackError as e:
             console.error(f"场景包加载失败: {e}")
             sys.exit(EX_USAGE)
+    # ADR-027 D5：来源为 Orca 的运行带来源标记。它进 meta.origin，也作为责任登记的 initiator
+    # （ADR-017 预留的取值细化）。未设置来源标记时两者都不出现，与整合前一致。
+    _run_origin, _origin_warning = _orca.origin_block()
+    if _origin_warning:
+        # 这里的 logger 是本函数稍后才赋值的局部变量，要用模块级的
+        logging.getLogger(__name__).warning(_origin_warning)
+    if _run_origin:
+        config["_initiator"] = str(_run_origin.get("initiator") or "cli")
     if max_retries is not None:
         config.setdefault("verification", {})["max_retries"] = max_retries
     if no_goal:
@@ -1322,6 +1362,12 @@ def cmd_run(args=None):
         config["behavior"]["auto_verify_subtask"] = True
         config["behavior"]["web_confirm_plan"] = True
         config["behavior"]["web_confirm_subtasks"] = True
+
+    # ADR-027 D12：出站投影依赖持久队列。配置不一致就在这里报错，不建任务目录。
+    _orca_problem = _orca.config_problem(config)
+    if _orca_problem:
+        console.error(f"❌ 配置错误：{_orca_problem}")
+        sys.exit(EX_USAGE)
 
     # 生成唯一任务 ID：时间戳(毫秒精度) + 随机后缀，防止碰撞
     for _ in range(5):
@@ -1560,7 +1606,8 @@ def cmd_run(args=None):
         console.print(f"\n🎯 hard 端到端模式（不拆分）: {_e2e_reason}")
         logger.info(f"[e2e] 端到端模式触发: {_e2e_reason}")
         subtasks = [_build_e2e_subtask(task, config)]
-        confirmed = _confirm_subtasks_channel(subtasks, config, logger, task_dir=task_dir)
+        confirmed = _confirm_subtasks_channel(subtasks, config, logger, task_dir=task_dir,
+                                             task=task, repo=str(repo))
         # 硬映射兜底（e2e 路径同样需要 ID 回填——冒烟实证 docs 任务被误判 e2e 后 ID 全空）
         _apply_spec_id_hard_mapping(confirmed, spec_obj, spec_req_ids, spec_ac_ids, logger)
         # confirmed_plan 保持 None（无 Plan），直接跳过后续 plan 生成/拆解，
@@ -1724,7 +1771,8 @@ def cmd_run(args=None):
             subtasks = decompose_fallback(task, repo, config, logger)
 
         # 子任务确认
-        confirmed = _confirm_subtasks_channel(subtasks, config, logger, task_dir=task_dir)
+        confirmed = _confirm_subtasks_channel(subtasks, config, logger, task_dir=task_dir,
+                                             task=task, repo=str(repo))
     from .planning import validate_plan_quality
     _plan_requirements = []
     if isinstance(confirmed_plan, dict):
@@ -1824,6 +1872,8 @@ def cmd_run(args=None):
         # spec-to-test（ADR-012）：冻结验收测试事实（含 source/reviewed/sha256/命令）
         "acceptance": _spec_test_meta_block(acceptance_manifest, acceptance_state, config),
     }
+    if _run_origin:
+        meta["origin"] = _run_origin
     # Goal Contract: 从 Task + Plan + Subtask 提取完成契约（确定性，不调 LLM）
     try:
         from .planning import build_goal_contract
@@ -2098,6 +2148,12 @@ def cmd_resume(args=None):
     # 与 cmd_run 一致：注入计量路径与任务 ID，否则 resume 后 planner/worker 计量丢失
     config["_metering_path"] = str(task_dir / "metering.jsonl")
     config["_task_id"] = task_id
+    # ADR-027 D2：resume 启动即「失败待人」「阻断」两道门的解除——清未读
+    try:
+        from . import orca_bridge as _orca
+        _orca.on_resume(task_dir, task_id, config)
+    except Exception as _orca_exc:  # noqa: BLE001 — 投影失败不阻断恢复
+        logger.warning("[orca] resume 的门解除投影失败（忽略）: %s", _orca_exc)
 
     # S10 成本控制：--max-cost / --budget 开启 L3 任务级熔断（默认关闭）
     # S12-P1 G3：--budget-mode 设置预算策略（strict/degrade/ignore）
@@ -2429,6 +2485,18 @@ def cmd_show(args=None):
         if r:
             console.print(f"📊 {r['summary']}")
 
+def _refuse_orca_approval(action: str) -> None:
+    """批准守卫的 CLI 闸（ADR-027 D4）：带 Orca 来源标记的进程不能批准或合并。
+
+    命中即以 EX_USAGE 退出。来源不是 Orca 时只读一次环境变量。
+    """
+    from . import orca_bridge
+    refusal = orca_bridge.approval_refused(action)
+    if refusal:
+        console.error(f"❌ {refusal}")
+        sys.exit(EX_USAGE)
+
+
 def cmd_review(args=None):
     """审查任务结果或代码变更。"""
     task_id = None
@@ -2470,6 +2538,8 @@ def cmd_review(args=None):
 
     # M7: Task results review
     if task_id:
+        if approve:
+            _refuse_orca_approval("review --approve")
         _show_task_review(task_id, approve=approve, reject=reject,
                           changes_requested=changes_requested, comment_text=comment_text,
                           deep_review=deep_review)
@@ -2780,6 +2850,15 @@ def _show_task_review(task_id: str, approve: bool = False, reject: bool = False,
         lines.append("")
         lines.append("✅ **审查通过** — 已写入 review.json")
 
+    # ADR-027 D2／D8：审查决策落盘即评审门的解除——留痕并把结果投影到卡片（Web 与 CLI 共用本函数）
+    if changes_requested or reject or approve:
+        _decision = "changes-requested" if changes_requested else ("rejected" if reject else "approved")
+        try:
+            from . import orca_bridge as _orca
+            _orca.on_review_decision(task_dir, task_id, _decision, config)
+        except Exception as _orca_exc:  # noqa: BLE001 — 投影失败不影响审查结论
+            logger.warning("[orca] 评审门解除的投影失败（忽略）: %s", _orca_exc)
+
     # 三个例外点显式产品承诺（#50：拒绝权是权利，不是负担）
     lines.append("")
     lines.append("---")
@@ -3060,6 +3139,15 @@ def _spec_identity_block(meta: dict) -> str:
     return f"\nSpec: {path}\nSpec-Hash: {meta.get('spec_hash') or ''}\n"
 
 
+def _orca_back_post(task_dir) -> None:
+    """PR 建好之后把链接挂到 Orca 卡片（ADR-027 D1）。整合关闭时什么都不做；失败只告警。"""
+    try:
+        from . import orca_bridge as _orca
+        _orca.back_post_links(Path(task_dir), load_config())
+    except Exception as _orca_exc:  # noqa: BLE001 — 投影失败不影响交付结果
+        logger.warning("[orca] 交付链接回投失败（忽略）: %s", _orca_exc)
+
+
 def cmd_pr(args=None):
     """根据已完成任务的 meta.json + git log 生成并推送 PR。"""
     if args and hasattr(args, 'task_id'):
@@ -3227,6 +3315,7 @@ def cmd_pr(args=None):
                 finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="unconditional")
                 (task_dir / "meta.json").write_text(
                     json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+                _orca_back_post(task_dir)
             else:
                 # M1.2 真实远端：gh 报 "already exists" 说明该 delivery branch 已有 PR
                 # （head/base 正确），应视为成功——从错误信息提取已有 PR URL，而非误判交付失败。
@@ -3249,6 +3338,7 @@ def cmd_pr(args=None):
                     finalize_delivery(meta, repo, task_dir=task_dir, legacy_mode="unconditional")
                     (task_dir / "meta.json").write_text(
                         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+                    _orca_back_post(task_dir)
                     console.print("PR 元数据已持久化，任务标记为 ACCEPTED_DELIVERY")
                 else:
                     console.error(f"gh pr create 失败: {_err}")
@@ -3315,6 +3405,7 @@ def cmd_merge(args=None):
     等价于用户在 CI/CD 或本地执行 merge。合并成功后在 meta 记录
     explicit_merge_commit，使 Accepted Delivery 判定可通过。
     """
+    _refuse_orca_approval("merge")
     if args and hasattr(args, 'task_id'):
         task_id = args.task_id
         do_push = getattr(args, 'push', False)

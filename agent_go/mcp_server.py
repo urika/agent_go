@@ -754,6 +754,31 @@ class MCPServer:
         """Dispatch a tool call and send response (stdio transport)."""
         self._send(self._handle_tool_call(name, args, token, msg_id))
 
+    def _enforce_exposure(self, name: str, args: dict) -> None:
+        """批准守卫的 MCP 闸（ADR-027 D4）：只读暴露面下，裁到动作。
+
+        ``AGENT_GO_MCP_EXPOSURE=readonly`` 的实例（注册到 Orca 宿主的那个必须这样设）不能让
+        人工门通过：``cancel_task`` 整个不可用；``review_task`` 的 approve 与 acceptance_review
+        不可用；``run_task`` 强制 ``confirm_mode=web``。取值默认 full，等于现状。
+        暴露面不随 ``orca.*`` 开关变化：关掉整合不会把批准权放开。
+        """
+        from . import orca_bridge
+        if orca_bridge.mcp_exposure() != "readonly":
+            return
+        blocked = name == "cancel_task" or (
+            name == "review_task" and args.get("action") in ("approve", "acceptance_review"))
+        if blocked:
+            raise MCPError(
+                "AGENT_GO_MCP_READONLY",
+                f"本 MCP 实例是只读暴露面（AGENT_GO_MCP_EXPOSURE=readonly），{name}"
+                + (f"({args.get('action')})" if name == "review_task" else "") + " 不可用。"
+                "批准须由人在 Web 台，或在没有来源标记的终端里完成。",
+                retryable=False,
+                fix={"description": "把结果与深链交给人在 Web 台处理；驳回与要求修改仍可用"
+                                  "（review_task 的 changes_requested／reject）。"})
+        if name == "run_task":
+            args["confirm_mode"] = "web"
+
     def _handle_tool_call(self, name: str, args: dict, token: Any, msg_id: Any) -> dict:
         """处理工具调用，返回 JSON-RPC 响应 dict（HTTP transport 复用）。
 
@@ -761,6 +786,7 @@ class MCPServer:
         （HTTP 长请求天然支持；stdio 由 handle_message 视 wait_async 决定是否起线程）。
         """
         try:
+            self._enforce_exposure(name, args)
             if name == "run_task":
                 r = self._tool_run_task(args, token)
             elif name == "resume_task":
@@ -1217,11 +1243,27 @@ class MCPServer:
 
         decision = {"task_id": task_id, "decision": action,
                     "comment": args.get("comment", ""), "recorded_at": datetime.now().isoformat()}
+        # ADR-027 D5：经 MCP 中转的评审记录带来源，驳回可按来源筛出。未设来源标记时这个键不出现。
+        from . import orca_bridge as _orca
+        _origin_block, _origin_warning = _orca.origin_block()
+        if _origin_warning:
+            logger.warning(_origin_warning)
+        if _origin_block:
+            decision["origin"] = _origin_block
         dp = td / "review_decision.json"
         dp.write_text(json.dumps(decision, indent=2, ensure_ascii=False), encoding="utf-8")
         hp = td / "review_history.jsonl"
         with hp.open("a", encoding="utf-8") as f:
             f.write(json.dumps(decision, ensure_ascii=False) + "\n")
+        # ADR-027 D2／D8：审查决策落盘即评审门的解除——与 CLI 共用同一个入口
+        try:
+            from .config import load_config as _load_cfg_gate
+            _gate_decision = {"approve": "approved", "changes_requested": "changes-requested",
+                              "reject": "rejected"}.get(str(action), "")
+            if _gate_decision:
+                _orca.on_review_decision(td, task_id, _gate_decision, _load_cfg_gate())
+        except Exception as _gate_exc:  # noqa: BLE001 — 投影失败不影响已落盘的决策
+            logger.warning("[mcp] 评审门解除的投影失败（忽略）: %s", _gate_exc)
         return {"task_id": task_id, "decision": action, "recorded_at": decision["recorded_at"],
                 "decision_path": str(dp)}
 

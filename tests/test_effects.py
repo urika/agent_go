@@ -243,3 +243,30 @@ class TestDiscard:
         effects.register("probe", lambda payload, config: None)
         assert effects.drain(config=config)["succeeded"] == 1
         assert effects.pending(config=config, include_dead=True) == []
+
+
+class TestLazyRegistration:
+    def test_orca_rows_get_handler_without_prior_import(self, fx, monkeypatch):
+        """Web 台与 `effects drain` 不 import notify：orca 行不能被当成「无处理器」标为 dead。"""
+        from agent_go import orca_bridge
+        seen = []
+        monkeypatch.setattr(orca_bridge, "project_event",
+                            lambda event, context, config, event_ts=None: seen.append(event))
+        config = {"effects": {"enabled": True}, "orca": {"enabled": True}}
+        effects._handlers.clear()
+        effects.enqueue("orca", "t:plan:1", {"event": "on_gate", "context": {}}, config=config)
+        stats = effects.drain(config=config)
+        assert stats["dead"] == 0 and stats["succeeded"] == 1
+        assert seen == ["on_gate"]
+        assert "orca" in effects._handlers and "notify" in effects._handlers
+
+    def test_leftover_orca_row_is_retired_when_disabled(self, fx):
+        """出站开关关了：滞留的投影行标为 dead 留档，不重试，也不悄悄删掉（ADR-027 D9）。"""
+        effects._handlers.clear()
+        config = {"effects": {"enabled": True}}
+        effects.enqueue("orca", "t:plan:1", {"event": "on_gate", "context": {}}, config=config)
+        stats = effects.drain(config=config)
+        assert stats["dead"] == 1 and stats["succeeded"] == 0
+        rows = effects.pending(config=config, include_dead=True)
+        assert len(rows) == 1 and rows[0]["dead"] is True
+        assert "orca.enabled=false" in rows[0]["last_error"]

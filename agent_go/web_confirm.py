@@ -22,7 +22,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 PENDING_FILE = "pending_confirmation.json"
 DECISION_FILE = "confirmation_decision.json"
@@ -44,7 +44,9 @@ def read_pending(task_dir: Path) -> Optional[dict]:
 
 def web_confirm(stage: str, payload: Any, task_dir: Path, logger: logging.Logger,
                 timeout: float = DEFAULT_TIMEOUT_SEC,
-                acceptance_state: Optional[dict] = None) -> str:
+                acceptance_state: Optional[dict] = None,
+                on_gate: Optional[Callable[..., None]] = None,
+                park_context: Optional[dict] = None) -> str:
     """写 pending 并阻塞等待 web 决策，返回 "Y"/"R"/"N"（超时按 "N"）。
 
     payload：plan dict（stage=plan）或 {"subtasks": [...]}（stage=subtasks），
@@ -53,6 +55,12 @@ def web_confirm(stage: str, payload: Any, task_dir: Path, logger: logging.Logger
 
     acceptance_state：提供时，若决策回执带 ``acceptance`` 段则回填
     ``{"decision": "approved"|"skipped", "edits": n, "files": [...]}``；未带 = 未人审。
+
+    on_gate：人工门回调（ADR-027 D2）。写完停靠文件、开始轮询之前调 ``on_gate("raised")``；
+    读到决策之后调 ``on_gate("cleared", decision)``；超时返回之前调 ``on_gate("timeout")``。
+    回调自己负责不抛异常。不传时行为与整合前逐字一致。
+
+    park_context：随停靠文件落盘的附加字段（顶层键），供重放认出仍在停靠的任务。
     """
     pending = {
         "stage": stage,
@@ -60,10 +68,14 @@ def web_confirm(stage: str, payload: Any, task_dir: Path, logger: logging.Logger
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "timeout_sec": int(timeout),
     }
+    if park_context:
+        pending.update(park_context)
     pending_path = task_dir / PENDING_FILE
     decision_path = task_dir / DECISION_FILE
     pending_path.write_text(json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("web 确认等待中: stage=%s timeout=%ds（%s）", stage, timeout, pending_path)
+    if on_gate is not None:
+        on_gate("raised")
     deadline = time.time() + timeout
     while time.time() < deadline:
         if decision_path.exists():
@@ -90,6 +102,8 @@ def web_confirm(stage: str, payload: Any, task_dir: Path, logger: logging.Logger
                     except OSError:
                         pass
                 logger.info("web 确认收到决策: stage=%s decision=%s", stage, decision)
+                if on_gate is not None:
+                    on_gate("cleared", decision)
                 return decision
         time.sleep(POLL_INTERVAL_SEC)
     # 超时：按取消处理（v2 风险表：超时自动 cancel）
@@ -98,4 +112,6 @@ def web_confirm(stage: str, payload: Any, task_dir: Path, logger: logging.Logger
     except OSError:
         pass
     logger.warning("web 确认超时（%ds），按取消处理", timeout)
+    if on_gate is not None:
+        on_gate("timeout")
     return "N"

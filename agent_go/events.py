@@ -25,6 +25,9 @@
 | retry | sub_id, attempt, max_retries, reason | executor 修复重试 |
 | subtask_end | sub_id, status, failure_class, retries | executor.run_subtask 末尾 |
 | task_end | status_counts, total_subtasks | pipeline 完成 |
+| gate_raised / gate_cleared / gate_timeout | gate_kind, event, gate_seq, task_id, sub_id, done, total, deep_link | 人工门的进入、解除、超时（ADR-027 D2；orca_bridge，仅出站开关开启时写；载荷是白名单，不带任务文本） |
+| orca_projection | event, ok, latency_ms, error | 投影到 Orca 卡片的结果，度量由此派生（ADR-027 D12） |
+| orca_reference | url | PR／issue 链接回投（ADR-027 D1） |
 """
 
 from __future__ import annotations

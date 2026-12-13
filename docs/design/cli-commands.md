@@ -39,6 +39,8 @@ agent_go run <repo-path> '<task>' --auto-init
 # Dirty working tree at run start: headless/--yes ABORTS (fail-safe) unless you pass one of:
 #   --baseline    commit uncommitted changes as the baseline first (subtasks see correct HEAD)
 #   --allow-dirty explicitly accept the risk (subtasks build from HEAD, won't see dirty changes)
+# Orca-origin runs (AGENT_GO_ORIGIN starts with `orca`, ADR-027): --force / --allow-dirty / --baseline are
+#   all refused, and so is a dirty working tree — the run exits with EX_USAGE before a task dir is created.
 agent_go run <repo-path> '<task>' --yes --baseline
 
 # Export subtask artifacts (worktree/__artifacts__/) to a directory before cleanup
@@ -81,6 +83,8 @@ agent_go checkpoint delete <task-id> --name <sub-id>
 agent_go governance [--json]                      # spec/architecture compliance traceability
 agent_go deviation [task-id] [--json]             # spec/architecture/acceptance deviation records
 agent_go merge <task-id> [--push] [--remote origin]   # merge delivery branch into target
+# 批准守卫（ADR-027 D4）：进程环境 AGENT_GO_ORIGIN 以 orca 开头时，review --approve 与 merge 被拒（EX_USAGE）——
+#   批准须由人在 Web 台，或在没有来源标记的终端里完成；--changes-requested / --reject 不受限。
 agent_go migrate failure-metadata [--apply]       # migrate historical task metadata
 
 # Global Problem records (M5/B4+H3): cross-task failure memory — 「越用越聪明」查询入口
@@ -183,4 +187,14 @@ agent_go rules promote <rule_id> --yes       # 提升 shadow 规则为 active
 # 新增子命令：在 agent_go/commands/ 创建 .py 文件并实现 register(subparsers, dispatch_map)。
 # 自动被 _discover_subcommands() 发现注册——不需要修改 cli.py（消除自引用接线缺口）。
 agent_go hello [--name NAME]                 # 演示插件（commands/hello.py）
+
+# ─── Orca 交互面整合（ADR-027，默认关；commands/orca.py）───
+agent_go orca project --task <task-id> [--dry-run] [--json]   # 按 stage 与计数重算该任务的 Orca 卡片字段
+                                                              #   （评论／看板状态／未读）。写 Orca 需要 orca.enabled=true；
+                                                              #   --dry-run 只算不写，也不调用 orca
+agent_go orca metrics [--task <task-id>] [--json]             # 人工介入时长、超时取消数、投递成功率、投影延迟
+                                                              #   （单列，不与 Accepted Delivery 并读；由 events.jsonl 派生）
+agent_go orca smoke [--repo <path>] [--json]                  # 命令面冒烟：只读，只打本机 Orca（版本、旗标、卡片编号解析）
+agent_go effects list|drain|dead [--limit N] [--json]         # 持久副作用队列（ADR-023）：Orca 投影依赖它补投
+# 入站的 precheck／submit／adopt／release 尚未落地（roadmap ORC-3）。
 ```
