@@ -78,34 +78,3 @@ class AggregateStage(Stage):
             groups[r.get(self._key, "__none__")].append(r)
         result = {k: self._aggregator(v) for k, v in groups.items()}
         context.set("aggregated", result)
-
-
-class LimitStage(Stage):
-    """Truncate ``records`` to the first ``limit`` items.
-
-    A non-positive ``limit`` yields an empty list rather than raising.
-    """
-
-    def __init__(self, limit: int, name: str = "limit") -> None:
-        self._name = name
-        self._limit = limit
-
-    @property
-    def name(self) -> str:
-        return self._name
-
-    @property
-    def inputs(self) -> list[str]:
-        return ["records"]
-
-    @property
-    def outputs(self) -> list[str]:
-        return ["records"]
-
-    def process(self, context: Context) -> None:
-        records: list[dict[str, Any]] = context.get("records", [])
-        if self._limit <= 0:
-            limited: list[dict[str, Any]] = []
-        else:
-            limited = records[: self._limit]
-        context.set("records", limited)

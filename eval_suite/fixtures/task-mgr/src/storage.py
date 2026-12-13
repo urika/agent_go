@@ -22,14 +22,6 @@ class TaskStorage:
         tasks.append(task)
         self._write(tasks)
 
-    def delete(self, task_id: str) -> bool:
-        tasks = self.load_all()
-        remaining = [t for t in tasks if t.id != task_id]
-        if len(remaining) == len(tasks):
-            return False
-        self._write(remaining)
-        return True
-
     def _write(self, tasks: list[Task]) -> None:
         self.filepath.parent.mkdir(parents=True, exist_ok=True)
         self.filepath.write_text(

@@ -40,30 +40,15 @@ def cmd_list(status: str = "") -> int:
     return 0
 
 
-def cmd_delete(task_id: str) -> int:
-    """Delete a task. Usage: python -m src delete <task_id>"""
-    storage = TaskStorage(DATA_FILE)
-    if storage.delete(task_id):
-        print(f"Deleted task #{task_id}")
-        return 0
-    print(f"Task #{task_id} not found")
-    return 1
-
-
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python -m src <add|list|delete> [args...]")
+        print("Usage: python -m src <add|list> [args...]")
         return 1
     cmd = sys.argv[1]
     if cmd == "add":
         return cmd_add(" ".join(sys.argv[2:]))
     elif cmd == "list":
         return cmd_list(sys.argv[2] if len(sys.argv) > 2 else "")
-    elif cmd == "delete":
-        if len(sys.argv) < 3:
-            print("Usage: python -m src delete <task_id>")
-            return 1
-        return cmd_delete(sys.argv[2])
     else:
         print(f"Unknown command: {cmd}")
         return 1
