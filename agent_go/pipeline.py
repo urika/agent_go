@@ -355,19 +355,20 @@ def _record_subtask_result(
         completed_ids.add(st["id"])
         if result.get("status") == "failed":
             failed_ids.add(st["id"])
+            # S6 失败通知增强：子任务失败时主动推送（即使整体未完成）。
+            # 只在 failed 时发：此前对每个子任务结果都发（含成功与阻断），2026-12-13 修（ADR-027 步骤 0）
+            from .notify import notify_event as _notify_event
+            try:
+                _notify_event("subtask_failed", {
+                    "subtask": st,
+                    "result": result,
+                    "meta": meta,
+                    "task_dir": str(task_dir),
+                }, config)
+            except Exception:
+                pass
         elif result.get("status") == "blocked":
             blocked_ids.add(st["id"])
-        # S6 失败通知增强：子任务失败时主动推送（即使整体未完成）
-        from .notify import notify_event as _notify_event
-        try:
-            _notify_event("subtask_failed", {
-                "subtask": st,
-                "result": result,
-                "meta": meta,
-                "task_dir": str(task_dir),
-            }, config)
-        except Exception:
-            pass
     return degraded_count
 
 

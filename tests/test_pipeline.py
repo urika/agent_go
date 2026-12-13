@@ -1850,3 +1850,47 @@ class TestWorkerRoutesLocal:
         st = {"id": "s1", "difficulty": "hard", "agent_type": "reviewer"}
         assert worker_routes_local(st, cfg) is True
         mock_verify.assert_called_once_with("http://localhost:4000", routed_model="m-review")
+
+
+class TestSubtaskFailedNotify:
+    """`subtask_failed` 只在子任务 status == "failed" 时发（ADR-027 步骤 0）。
+
+    回归：此前对每个子任务结果都发（含 completed 与 blocked）。接上投影之后，成功也会被显示成失败。
+    """
+
+    def _record(self, monkeypatch, tmp_path, status):
+        import threading
+
+        from agent_go.pipeline import _record_subtask_result
+
+        events = []
+        monkeypatch.setattr("agent_go.notify.notify_event",
+                            lambda event, payload, config: events.append(event))
+        result = {"status": status, "verify_ok": status == "completed", "output": "x"}
+        _record_subtask_result(
+            {"id": "sub-1", "title": "t"}, result, tmp_path, {"task_id": "task-x"},
+            {}, {}, set(), set(), set(), 0, threading.Lock(), {})
+        return events
+
+    def test_completed_does_not_notify(self, monkeypatch, tmp_path):
+        assert self._record(monkeypatch, tmp_path, "completed") == []
+
+    def test_blocked_does_not_notify(self, monkeypatch, tmp_path):
+        assert self._record(monkeypatch, tmp_path, "blocked") == []
+
+    def test_failed_notifies(self, monkeypatch, tmp_path):
+        assert self._record(monkeypatch, tmp_path, "failed") == ["subtask_failed"]
+
+    def test_failed_still_recorded_in_meta(self, monkeypatch, tmp_path):
+        """少发通知不影响记账：failed 结果照常落 result.json 与 meta.json。"""
+        import threading
+
+        from agent_go.pipeline import _record_subtask_result
+
+        monkeypatch.setattr("agent_go.notify.notify_event", lambda *a, **k: None)
+        failed_ids, completed = set(), set()
+        _record_subtask_result(
+            {"id": "sub-1", "title": "t"}, {"status": "failed", "verify_ok": False}, tmp_path,
+            {"task_id": "task-x"}, {}, {}, completed, failed_ids, set(), 0, threading.Lock(), {})
+        assert failed_ids == {"sub-1"} and completed == {"sub-1"}
+        assert (tmp_path / "sub-1" / "result.json").exists()
