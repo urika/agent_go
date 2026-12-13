@@ -170,3 +170,76 @@ class TestRecover:
         effects.enqueue("demo", "k", {}, config=_cfg(), now=1.0)
         effects.recover(_cfg())
         assert effects.pending(config=_cfg()) == []
+
+
+class TestHandlerConfig:
+    """处理器拿到的必须是完整配置（2026-12-13 回归）。
+
+    此前 drain 把归一化后的 effects 段传给处理器：开启队列后通知处理器读不到
+    behavior／notify，通知只剩桌面通道——用户配的 webhook／command 不投，
+    notify_on_complete=false 也不被尊重。内联路径是对的，所以只在开关打开时出错。
+    """
+
+    def test_handler_receives_full_config(self, fx):
+        seen = []
+        effects.register("probe", lambda payload, config: seen.append(config))
+        config = {"effects": {"enabled": True}, "behavior": {"notify_on_complete": False},
+                  "notify": {"channels": [{"type": "command", "command": "echo hi"}]}}
+        effects.enqueue("probe", "k1", {}, config=config)
+        effects.drain(config=config)
+        assert seen == [config]
+
+    def test_handler_gets_loaded_config_when_none_passed(self, fx, monkeypatch):
+        loaded = {"effects": {"enabled": True}, "marker": "from-disk"}
+        monkeypatch.setattr(effects, "load_config", lambda: loaded)
+        seen = []
+        effects.register("probe", lambda payload, config: seen.append(config))
+        effects.enqueue("probe", "k1", {}, config=loaded)
+        effects.drain()
+        assert seen == [loaded]
+
+    def test_queued_delivery_matches_inline(self, fx, monkeypatch):
+        """同一份配置，经队列与内联投递到同样的通道。"""
+        delivered = []
+        monkeypatch.setattr(notify, "_send_command",
+                            lambda payload, channel, timeout: delivered.append(channel["command"]))
+        monkeypatch.setattr(notify, "_send_desktop",
+                            lambda payload, timeout: delivered.append("desktop"))
+        monkeypatch.setattr(notify, "_send_webhook",
+                            lambda payload, channel, timeout, retry: delivered.append("webhook"))
+        context = {"meta": {"task_id": "t1", "task": "x", "subtasks": []},
+                   "results_map": {}, "task_dir": str(fx)}
+        notify.notify_event("on_complete", context, {
+            "effects": {"enabled": True}, "behavior": {"notify_on_complete": False},
+            "notify": {"channels": [{"type": "command", "command": "echo via-queue"}]}})
+        assert delivered == ["echo via-queue"]
+        notify.notify_event("on_complete", context, {
+            "effects": {"enabled": False}, "behavior": {"notify_on_complete": False},
+            "notify": {"channels": [{"type": "command", "command": "echo inline"}]}})
+        assert delivered == ["echo via-queue", "echo inline"]
+
+
+class TestDiscard:
+    def test_discard_retires_row_without_retry(self, fx):
+        def handler(payload, config):
+            raise effects.Discard("switch off")
+
+        effects.register("probe", handler)
+        config = _cfg(max_attempts=5)
+        effects.enqueue("probe", "k", {}, config=config)
+        stats = effects.drain(config=config)
+        assert (stats["succeeded"], stats["dead"], stats["failed"]) == (0, 1, 1)
+        rows = effects.pending(config=config, include_dead=True)
+        assert len(rows) == 1 and rows[0]["dead"] is True
+        assert "switch off" in rows[0]["last_error"]
+        assert effects.drain(config=config)["processed"] == 0   # 不再重试
+
+    def test_discard_revives_if_re_enqueued(self, fx):
+        effects.register("probe", lambda payload, config: (_ for _ in ()).throw(effects.Discard("off")))
+        config = _cfg()
+        effects.enqueue("probe", "k", {}, config=config)
+        effects.drain(config=config)
+        effects.enqueue("probe", "k", {"again": True}, config=config)   # 开关重新打开后再次入队
+        effects.register("probe", lambda payload, config: None)
+        assert effects.drain(config=config)["succeeded"] == 1
+        assert effects.pending(config=config, include_dead=True) == []

@@ -187,6 +187,13 @@ def _handler_for(kind: str) -> Optional[Dict[str, Any]]:
 # ── 执行 ─────────────────────────────────────────────────────
 
 
+class Discard(Exception):
+    """处理器抛出它表示「这一条不要再重试」：drain 把该行标为 dead 并保留记录。
+
+    用于开关关闭后的滞留行（如 Orca 投影）：既不重试，也不悄悄删掉。
+    """
+
+
 def _rows(conn: sqlite3.Connection, kind: Optional[str], now: float,
           include_dead: bool) -> List[dict]:
     sql = "SELECT kind, key, payload, seq, generation, attempts, due, last_error, dead" \
@@ -213,6 +220,10 @@ def drain(*, config: Optional[dict] = None, now: Optional[float] = None,
     fail-open：单条失败只退避并记录，不打断其他 kind；任何异常都不外抛。
     """
     cfg = config_section(config)
+    # 处理器拿完整配置，不是归一化后的 effects 段：通知处理器要读 behavior／notify，
+    # Orca 投影要读 orca 段。此前这里传的是 effects 段，开启队列后通知只剩桌面通道
+    # （用户配的 webhook／command 不投，notify_on_complete=false 也不被尊重）。2026-12-13 修。
+    handler_cfg: dict = config if isinstance(config, dict) else load_config()
     ts = time.time() if now is None else now
     stats = {"processed": 0, "succeeded": 0, "failed": 0, "dead": 0, "skipped": 0}
     blocked: set = set()
@@ -238,7 +249,7 @@ def drain(*, config: Optional[dict] = None, now: Optional[float] = None,
                     except ValueError:
                         payload = {}
                     try:
-                        spec["handler"](payload if isinstance(payload, dict) else {}, cfg)
+                        spec["handler"](payload if isinstance(payload, dict) else {}, handler_cfg)
                         with conn:
                             conn.execute("DELETE FROM effect WHERE kind=? AND key=?",
                                          (row["kind"], row["key"]))
@@ -246,6 +257,11 @@ def drain(*, config: Optional[dict] = None, now: Optional[float] = None,
                     except Exception as exc:  # noqa: BLE001 — fail-open
                         attempts = int(row["attempts"]) + 1
                         message = f"{type(exc).__name__}: {exc}"[:500]
+                        if isinstance(exc, Discard):
+                            _mark_dead(conn, row, message, attempts)
+                            stats["failed"] += 1
+                            stats["dead"] += 1
+                            continue
                         if attempts >= int(spec["max_attempts"]):
                             _mark_dead(conn, row, message, attempts)
                             stats["failed"] += 1
