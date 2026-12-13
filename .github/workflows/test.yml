@@ -8,7 +8,9 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # 不用 ubuntu-latest：它已升到 26.04，setup-python 在该镜像上不再提供 Python 3.9
+    # （官方清单只有 22.04 / 24.04），CI 会在装 Python 这一步就失败，测试根本跑不到。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
