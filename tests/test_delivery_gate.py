@@ -319,6 +319,8 @@ def _init_repo_with_delivery(tmp_path: Path):
         return subprocess.run(args, cwd=repo, check=True, capture_output=True, text=True)
 
     run("git", "init", "-q")
+    # 初始分支名取决于 git 配置（init.defaultBranch）：runner 上通常是 master，本例要的是 main
+    run("git", "symbolic-ref", "HEAD", "refs/heads/main")
     run("git", "config", "user.email", "t@example.com")
     run("git", "config", "user.name", "t")
     (repo / "hello.txt").write_text("base\n", encoding="utf-8")

@@ -50,6 +50,31 @@ def temp_dir(tmp_path: Path) -> Generator[Path, None, None]:
 
 
 @pytest.fixture
+def unix_sock() -> Generator[str, None, None]:
+    """一个已绑定的 AF_UNIX socket 文件路径，测试结束后清理。
+
+    sun_path 有长度上限（macOS 约 104、Linux 108 字节），所以不放在 pytest 的 tmp_path 下，
+    放系统临时目录里；目录本身太长时退回 /tmp。不写死 /private/tmp——那是 macOS 才有的目录。
+    """
+    import socket
+    import tempfile
+    import uuid
+
+    name = "ag_sock_" + uuid.uuid4().hex[:8] + ".sock"
+    path = os.path.join(tempfile.gettempdir(), name)
+    if len(path.encode("utf-8")) > 90:
+        path = os.path.join("/tmp", name)
+    sock = socket.socket(socket.AF_UNIX)
+    sock.bind(path)
+    sock.close()
+    yield path
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+@pytest.fixture
 def sample_plan():
     """返回一个典型的 Plan JSON 结构。"""
     return {

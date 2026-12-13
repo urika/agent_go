@@ -161,7 +161,9 @@ class TestRepoHealthSignal:
         """git 项目 → 无告警信号。"""
         (temp_dir / ".git").mkdir()
         (temp_dir / "main.py").write_text("", encoding="utf-8")
-        signal = repo_health_signal(temp_dir)
+        # 用相对路径调用（夹具已 chdir 进 temp_dir）：pytest 的临时目录在 Linux 上位于 /tmp 下，
+        # 绝对路径会被规则判成「系统临时目录」。那是路径的属性，不是本例要测的东西
+        signal = repo_health_signal(Path("."))
         assert "git 项目" in signal
         assert "临时目录" not in signal
         assert "特殊文件" not in signal
@@ -172,17 +174,11 @@ class TestRepoHealthSignal:
         signal = repo_health_signal(temp_dir)
         assert "非 git 项目" in signal
 
-    def test_socket_file_signal(self, temp_dir):
+    def test_socket_file_signal(self, temp_dir, unix_sock):
         """含 socket → 提示特殊文件计数。"""
         import os
-        import socket
-        import uuid
         (temp_dir / "main.py").write_text("", encoding="utf-8")
-        sock_path = "/private/tmp/ag_sock_" + uuid.uuid4().hex[:8] + ".sock"
-        sock = socket.socket(socket.AF_UNIX)
-        sock.bind(sock_path)
-        sock.close()
-        os.symlink(sock_path, str(temp_dir / "x.sock"))
+        os.symlink(unix_sock, str(temp_dir / "x.sock"))
         signal = repo_health_signal(temp_dir)
         assert "特殊文件" in signal
 
@@ -200,16 +196,10 @@ class TestRepoHealthSignal:
 class TestGetSpecialFileCount:
     """get_special_file_count — 特殊文件（socket/FIFO/设备）计数。"""
 
-    def test_counts_socket(self, temp_dir):
+    def test_counts_socket(self, temp_dir, unix_sock):
         import os
-        import socket
-        import uuid
         (temp_dir / "a.txt").write_text("", encoding="utf-8")
-        sock_path = "/private/tmp/ag_sock_" + uuid.uuid4().hex[:8] + ".sock"
-        sock = socket.socket(socket.AF_UNIX)
-        sock.bind(sock_path)
-        sock.close()
-        os.symlink(sock_path, str(temp_dir / "x.sock"))
+        os.symlink(unix_sock, str(temp_dir / "x.sock"))
         assert get_special_file_count(temp_dir) == 1
 
     def test_zero_for_plain(self, temp_dir):

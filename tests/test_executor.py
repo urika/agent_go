@@ -3655,29 +3655,22 @@ class TestCopyTreeSkipSpecial:
     on socket`，子任务 0 秒失败（task-20260822-125234-150-cce0）。
     """
 
-    def _mk_src(self, tmp_path, with_socket=True):
-        import socket
-        import uuid
+    def _mk_src(self, tmp_path, sock_path=None):
         src = tmp_path / "src"
         src.mkdir()
         (src / "a.txt").write_text("hello", encoding="utf-8")
         (src / "subdir").mkdir()
         (src / "subdir" / "b.txt").write_text("world", encoding="utf-8")
-        if with_socket:
-            # AF_UNIX socket 路径长度受限（~104 字符），用 /tmp 短路径
+        if sock_path:
+            # 软链到工作区，模拟「目录内含 socket」的形态。sock_path 来自 unix_sock 夹具：
+            # AF_UNIX 路径有长度上限，不能直接放在 pytest 的 tmp_path 下
             src_sock_dir = src / "cc-socks"
             src_sock_dir.mkdir()
-            sock_path = "/private/tmp/ag_sock_" + uuid.uuid4().hex[:8] + ".sock"
-            sock = socket.socket(socket.AF_UNIX)
-            sock.bind(sock_path)
-            sock.close()
-            # 软链到工作区，模拟「目录内含 socket」的形态
-            import os
             os.symlink(sock_path, str(src_sock_dir / "test.sock"))
         return src
 
-    def test_copies_regular_files_skips_socket(self, tmp_path):
-        src = self._mk_src(tmp_path)
+    def test_copies_regular_files_skips_socket(self, tmp_path, unix_sock):
+        src = self._mk_src(tmp_path, sock_path=unix_sock)
         dst = tmp_path / "dst"
         _copy_tree_skip_special(src, dst)
         assert (dst / "a.txt").read_text(encoding="utf-8") == "hello"
@@ -3686,7 +3679,7 @@ class TestCopyTreeSkipSpecial:
         assert not (dst / "cc-socks" / "test.sock").exists()
 
     def test_no_socket_dir_still_works(self, tmp_path):
-        src = self._mk_src(tmp_path, with_socket=False)
+        src = self._mk_src(tmp_path)
         dst = tmp_path / "dst"
         _copy_tree_skip_special(src, dst)
         assert (dst / "a.txt").read_text(encoding="utf-8") == "hello"
@@ -3721,18 +3714,12 @@ class TestCopyTreeSkipSpecial:
 class TestCreateWorktreeNonGitWithSocket:
     """_create_worktree 在非 git repo（含 socket）下不再崩溃。"""
 
-    def test_create_worktree_skips_socket(self, tmp_path, logger):
-        import socket
-        import uuid
+    def test_create_worktree_skips_socket(self, tmp_path, logger, unix_sock):
         from agent_go.executor import _create_worktree
         src = tmp_path / "src"
         src.mkdir()
         (src / "a.txt").write_text("hello", encoding="utf-8")
-        sock_path = "/private/tmp/ag_sock_" + uuid.uuid4().hex[:8] + ".sock"
-        sock = socket.socket(socket.AF_UNIX)
-        sock.bind(sock_path)
-        sock.close()
-        os.symlink(sock_path, str(src / "x.sock"))
+        os.symlink(unix_sock, str(src / "x.sock"))
         task_dir = tmp_path / "task_dir"
         wt, _ = _create_worktree("t1", "sub-1", src, task_dir, logger)
         assert (wt / "a.txt").read_text(encoding="utf-8") == "hello"

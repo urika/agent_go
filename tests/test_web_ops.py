@@ -1096,11 +1096,18 @@ class TestInsightDecisionApi:
         except urllib.error.HTTPError as e:
             assert e.code in (400, 404)
 
-    def test_bench_batches(self, ops_server, monkeypatch):
-        monkeypatch.setattr(ws.Path, "cwd", staticmethod(lambda: Path("/Users/jinsongwang/workspace/agent_go")))
+    def test_bench_batches(self, ops_server, monkeypatch, tmp_path):
+        # 自己造一个批次，不读本机的 eval_suite/baselines（那是未入库的数据，CI 上没有）
+        batch = tmp_path / "eval_suite" / "baselines" / "m4-mixB-hard"
+        batch.mkdir(parents=True)
+        (batch / "manifest.json").write_text(
+            json.dumps({"record_count": 3, "created_at": "2026-12-13T00:00:00"}), encoding="utf-8")
+        monkeypatch.setattr(ws.Path, "cwd", staticmethod(lambda: tmp_path))
         d = _get(f"{ops_server}/api/bench-batches")
         names = [b.get("name") for b in d["batches"]]
-        assert "m4-mixB-hard" in names
+        assert names == ["m4-mixB-hard"]
+        assert d["count"] == 1
+        assert d["batches"][0]["records"] == 3
 
     def test_insight_generate_bad_batch_400(self, ops_server):
         code, d = _post(f"{ops_server}/api/insight/generate", {"batch": ""})
