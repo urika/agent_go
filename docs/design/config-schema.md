@@ -590,6 +590,27 @@ swe 会话空闲不到 15 分钟、引擎日志近 10 分钟有请求、swe-eval
   `subtasks`、`gate{kind, since, deep_link}`、`duration_sec`、`cost_usd`、`preserved_worktrees`、
   `origin`、`seq`、`ts`），用完即删。
 
+**command 配方样例（ORC-0：四个任务级事件）**——`notify.channels` 里加一条 command 通道，
+`events` 列全四个任务级事件，完整信封经 `{payload_file}` 交给 webhook（内容不进命令行）：
+
+```json
+{"type": "command",
+ "events": ["on_complete", "on_failed", "on_blocked", "subtask_failed"],
+ "command": "curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @{payload_file} https://hooks.example.internal/agent-go"}
+```
+
+要按事件区分动作，配多条通道各列一个事件，或在配方里用 `{event}` 分支。人工门事件（`on_gate`）
+只投给显式列出它的通道；桌面弹窗加深链的样例：
+
+```json
+{"type": "command", "events": ["on_gate"],
+ "command": "open "{deep_link}""}
+```
+
+变量只暴露系统生成的安全标量（`event`／`task_id`／`status`／`completed`／`total`／`failed`／
+`blocked`／`duration_sec`／`cost_usd`／`message`／`gate_kind`／`gate_phase`／`deep_link`／
+`payload_file`）；`failure_reason` 等 LLM 输出不进命令行（防注入），要看全文读 `{payload_file}`。
+
 **环境变量**：
 
 | 变量 | 取值 | 作用 |

@@ -221,6 +221,42 @@ class TestFileWatch:
         _write_rules(trig_env, [rule])
         assert tg.check_once(now=T0) == []
 
+    def test_card_origin_from_rule(self, trig_env):
+        """ADR-027 §12.5：规则的 card.origin 是固定来源标记，建卡时写入；不给则不写。"""
+        rule = self._fw_rule(trig_env, name="fw-origin")
+        rule["card"]["origin"] = "orca:submit"
+        _write_rules(trig_env, [rule])
+        (trig_env / "watched" / "a.md").write_text("x", encoding="utf-8")
+        assert tg.check_once(now=T0) == []  # 基线
+        (trig_env / "watched" / "b.md").write_text("y", encoding="utf-8")
+        actions = tg.check_once(now=T0)
+        assert len(actions) == 1
+        import agent_go.kanban as kb
+        card = kb.get_card(actions[0]["kanban_card"]["id"])
+        assert card["origin"] == "orca:submit"
+
+    def test_card_origin_default_absent(self, trig_env):
+        _write_rules(trig_env, [self._fw_rule(trig_env, name="fw-plain")])
+        (trig_env / "watched" / "a.md").write_text("x", encoding="utf-8")
+        assert tg.check_once(now=T0) == []
+        (trig_env / "watched" / "b.md").write_text("y", encoding="utf-8")
+        actions = tg.check_once(now=T0)
+        import agent_go.kanban as kb
+        card = kb.get_card(actions[0]["kanban_card"]["id"])
+        assert "origin" not in card
+
+    def test_proposal_carries_origin(self, trig_env):
+        rule = self._fw_rule(trig_env, name="fw-obs")
+        rule["accept_mode"] = "observe"
+        rule["card"]["origin"] = "file_watch:demo"
+        _write_rules(trig_env, [rule])
+        (trig_env / "watched" / "a.md").write_text("x", encoding="utf-8")
+        assert tg.check_once(now=T0) == []
+        (trig_env / "watched" / "b.md").write_text("y", encoding="utf-8")
+        actions = tg.check_once(now=T0)
+        assert len(actions) == 1
+        assert actions[0]["would_accept"]["origin"] == "file_watch:demo"
+
 
 class TestFailOpen:
     def test_bad_rule_does_not_block_good_rule(self, trig_env):

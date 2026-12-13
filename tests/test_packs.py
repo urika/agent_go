@@ -2,6 +2,8 @@
 
 import copy
 import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -289,3 +291,85 @@ class TestBuiltinExamplePack:
         monkeypatch.setattr(packs, "USER_PACKS_ROOT", tmp_path / "no_user_packs")
         entries = {e["name"]: e for e in list_packs()}
         assert entries["example-minimal"]["source"] == "builtin"
+
+
+# ─── run --pack 带 spec 模板的冒烟回归（2026-12-13 端到端抓到的崩溃） ────────
+
+
+class TestRunWithPackSmoke:
+    # cmd_run（--yes）会把全局默认 console 换成安静版；不还原会抑制后续测试文件的
+    # stdout 断言（tests/test_orca_guards.py 同款夹具的教训）。
+    @pytest.fixture(autouse=True)
+    def _restore_default_console(self):
+        from agent_go.console import get_default_console, set_default_console
+        previous = get_default_console()
+        yield
+        set_default_console(previous)
+
+    """`run --pack` 且包带 spec_template 时，cmd_run 全程不得因 spec 路径是 str 而崩。
+
+    回归锚：resolve_spec 返回字符串，cmd_run 曾在 `spec_path.name`／`spec_path.exists()`
+    处抛 AttributeError（任何带 spec 模板的包都中招）。
+    """
+
+    _SPEC = (
+        "# Task Spec: e2e multiply\n\n"
+        "## 1. 目标（做什么）\n在 utils.py 增加 multiply(a, b) 并在 tests/test_utils.py 覆盖它。\n\n"
+        "## 2. 动机（为什么）\n端到端验证 ORC-3 通道一。\n\n"
+        "## 3. 范围（动哪里，不动哪里）\n只改 utils.py 与 tests/test_utils.py。\n\n"
+        "## 5. 验收标准（怎么算做完）\n- [ ] AC-001 multiply 可用：`python -m pytest tests/ -q`\n"
+    )
+
+    def _write_pack_with_spec(self, root: Path, name: str = "smoke") -> Path:
+        pack_dir = root / name
+        pack_dir.mkdir(parents=True)
+        (pack_dir / "pack.json").write_text(json.dumps(
+            {"name": name, "version": "1.0.0", "description": "smoke",
+             "spec_template": "spec_template.md"}), encoding="utf-8")
+        (pack_dir / "spec_template.md").write_text(self._SPEC, encoding="utf-8")
+        return pack_dir
+
+    def _run_cmd_run(self, repo: Path, pack_name: str):
+        """把 cmd_run 跑到管线入口（沿 test_orca_guards 的脚手架）。返回管线收到的 config。"""
+        from agent_go.cli import _build_parser, cmd_run
+        plan = {"overview": "o", "steps": [{"id": "s1", "title": "t", "description": "d"}]}
+        args = _build_parser().parse_args(
+            ["run", str(repo), "smoke task", "--yes", "--pack", pack_name])
+        # 计划质量门不属于本回归的对象（mock 计划过不了约束检查），放行到管线入口
+        with patch("agent_go.cli.load_config", return_value={"behavior": {}}), \
+             patch("agent_go.cli.setup_logger", return_value=MagicMock()), \
+             patch("agent_go.cli._detect_tool_versions", return_value={}), \
+             patch("agent_go.cli.load_agent_type", return_value=None), \
+             patch("agent_go.cli.generate_plan", return_value=plan), \
+             patch("agent_go.cli.confirm_plan", return_value=(plan, [])), \
+             patch("agent_go.cli.plan_to_subtasks", return_value=[{"id": "s1", "title": "t"}]), \
+             patch("agent_go.cli.plan_to_md", return_value="# plan"), \
+             patch("agent_go.cli.confirm_subtasks", side_effect=lambda subs, c, log: subs), \
+             patch("agent_go.planning.validate_plan_quality",
+                   return_value={"status": "pass", "issues": [], "repairable_issues": [],
+                                 "plan_requirement_coverage": 1.0, "plan_acceptance_coverage": 1.0,
+                                 "plan_conflict_count": 0, "plan_warning_count": 0,
+                                 "blocking_issues": []}), \
+             patch("agent_go.cli._run_pipeline") as pipeline:
+            cmd_run(args)
+        return pipeline
+
+    def test_pack_with_spec_template_reaches_pipeline(self, tmp_path, monkeypatch, capsys):
+        from agent_go import packs as packs_mod
+        from agent_go.config import DEFAULT_CONFIG
+        builtin, user = tmp_path / "builtin", tmp_path / "user"
+        builtin.mkdir()
+        user.mkdir()
+        self._write_pack_with_spec(builtin)
+        monkeypatch.setattr(packs_mod, "BUILTIN_PACKS_ROOT", builtin)
+        monkeypatch.setattr(packs_mod, "USER_PACKS_ROOT", user)
+        # spec L1 校验读真实模块；包根只影响 packs 解析
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        config = json.loads(json.dumps(DEFAULT_CONFIG))
+        config["behavior"] = {}
+        monkeypatch.setattr("agent_go.cli.load_config", lambda **k: config)
+        pipeline = self._run_cmd_run(repo, "smoke")
+        assert pipeline.called, "带 spec 模板的 --pack 运行应到达管线入口（回归：曾因 spec 路径是 str 崩溃）"
+        config_to_pipeline = pipeline.call_args.args[4]
+        assert config_to_pipeline.get("_pack", {}).get("name") == "smoke"

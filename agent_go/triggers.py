@@ -151,16 +151,22 @@ def _save_state(state: dict) -> None:
 
 
 def _create_card(rule: dict, title: str, description: str) -> dict:
-    """经 kanban 公开 API 建卡（不直写 kanban.json），automation 按配置覆盖（默认 manual）。"""
+    """经 kanban 公开 API 建卡（不直写 kanban.json），automation 按配置覆盖（默认 manual）。
+
+    ``card.origin`` 可选：规则配置的固定来源标记（ADR-027 §12.5），建卡时写入；
+    空＝不写（卡片与以前一致）。非法值由 create_card 校验拒绝。
+    """
     cfg = rule.get("card")
     if not isinstance(cfg, dict):
         cfg = {}
+    origin = str(cfg.get("origin") or "").strip()
     card = kanban.create_card(
         title=f"{cfg.get('title_prefix') or ''}{title}",
         type=str(cfg.get("card_type") or DEFAULT_CARD_TYPE),
         stage=str(rule.get("kanban_column") or DEFAULT_COLUMN),
         repo=str(cfg.get("repo") or ""),
         description=description,
+        origin=origin,
     )
     automation = str(cfg.get("automation") or DEFAULT_AUTOMATION)
     if automation != card.get("automation"):
@@ -179,6 +185,7 @@ def _proposal(rule: dict, title: str, description: str) -> dict:
         "stage": str(rule.get("kanban_column") or DEFAULT_COLUMN),
         "repo": str(cfg.get("repo") or ""),
         "automation": str(cfg.get("automation") or DEFAULT_AUTOMATION),
+        "origin": str(cfg.get("origin") or ""),
         "description": description,
     }
 

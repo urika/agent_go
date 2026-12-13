@@ -111,7 +111,7 @@ Full text: `docs/design/runtime-design-decisions.md`.
 ## Testing
 
 ```bash
-pytest tests/                       # 4495 tests (180 files); --tb=short via pyproject addopts
+pytest tests/                       # 4499 tests (180 files); --tb=short via pyproject addopts
 pytest tests/ -k "not integration"  # unit tests only
 pytest tests/test_format_commit.py::TestFormatCommitChinese::test_feat_add
 ```
@@ -143,7 +143,7 @@ Full checklist with examples: `docs/design/code-review-checklist.md`.
 
 ```
 agent_go/           # 117 Python modules (~60,000 lines); catalog: docs/design/module-catalog.md
-tests/              # 180 test files, 4495 tests; fixtures in conftest.py
+tests/              # 180 test files, 4499 tests; fixtures in conftest.py
 eval_suite/         # eval bench suite: golden_tasks/ m3_tasks/ phaseD_tasks/ fixtures/ baselines/, results_*.jsonl
 docs/design/        # Design docs + reference docs split out of AGENTS.md (see top table); adr/ for ADRs
 docs/archive/       # Historical code review records
