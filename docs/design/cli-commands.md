@@ -204,7 +204,7 @@ agent_go orca adopt --task <task-id> [--sub <id>] [--prompt <text>] [--json]
                                                               # 接管（D7）：只对带 .preserved 的现场；先问 Orca 能否解析、
                                                               #   清理规则是否保留；写 .adopted，打印启动命令（不替人拉起）
 agent_go orca release --task <task-id> [--sub <id>] [--json]  # 解除 .adopted；之后 clean 才会清这个任务
-agent_go orca template --pack <name> --repo <path> [--run-id <id>] [--json]
+agent_go orca template --pack <name> --repo <path> [--run-id <id>] [--task <text>] [--json]
                                                               # 通道二（D6）环境模板：settings 的 env 块、提示词、预检与自检命令
 agent_go orca selfcheck [--model <id>] [--json]                # 启动自检：核对代理回 X-Proxy-Route-Target: local_forced
 agent_go effects list|drain|dead [--limit N] [--json]         # 持久副作用队列（ADR-023）：Orca 投影依赖它补投

@@ -532,7 +532,7 @@ def release(task_id: str, *, sub: str = "") -> dict:
 # ── 通道二：模板与启动自检（D6）────────────────────────────────────────────
 
 
-def template(pack: str, repo: str, config: Optional[dict], *, run_id: str = "") -> dict:
+def template(pack: str, repo: str, config: Optional[dict], *, run_id: str = "", task: str = "") -> dict:
     """通道二的环境模板：settings 的 env 块、提示词、预检与自检命令。
 
     每次渲染都新生成 ``run_id`` 与会话键：键以 ``orc`` 加 5 位十六进制开头，前 8 位即唯一段
@@ -550,8 +550,10 @@ def template(pack: str, repo: str, config: Optional[dict], *, run_id: str = "") 
     if not RUN_ID_RE.match(rid):
         raise InboundError("run_id 只能用字母、数字、连字符、下划线，不超过 40 个字符。")
     session_key = f"orc{hashlib.md5(rid.encode('utf-8')).hexdigest()[:5]}-{rid}"
+    # run 的仓库与任务都是位置参数（`--repo` 不存在，2026-12-13 端到端验证抓到）
+    task_text = str(task or "").strip() or f"按场景包 {info['name']} 的规格执行任务"
     run_command = " ".join(shlex.quote(part) for part in (
-        "agent_go", "run", "--pack", info["name"], "--repo", str(repo_path), "--yes"))
+        "agent_go", "run", str(repo_path), task_text, "--yes", "--pack", info["name"]))
     prompt = f"只执行下面这一条命令，然后原样报告它的输出，不要做别的：\n{run_command}"
     automation = " ".join(shlex.quote(part) for part in (
         "orca", "automations", "create", "--name", f"agent-go-{info['name']}", "--provider", AGENT_ID,

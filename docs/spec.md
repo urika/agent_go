@@ -408,7 +408,8 @@ adopt(task_id, config, *, sub="", prompt="") → {ok, adopted[], notes[]}
 release(task_id, *, sub="") → {ok, released[]}
 adopted_markers(task_dir) / default_prompt(...) / launch_command(worktree, prompt) / cleanup_verdict(worktree)
 -- 通道二：模板与启动自检
-template(pack, repo, config, *, run_id="") → {run_id, session_key, settings_env, prompt, automation_command, ...}
+template(pack, repo, config, *, run_id="", task="") → {run_id, session_key, settings_env, prompt, run_command, automation_command, ...}
+# run_command ＝ agent_go run <仓库> "<任务文本>" --yes --pack <名称>（仓库与任务是位置参数，没有 --repo）
 selfcheck(env=None, *, model="", timeout=30.0) → {ok, route_target?, reason?}
 ```
 

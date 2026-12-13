@@ -1213,7 +1213,9 @@ def cmd_run(args=None):
             dirty=bool(get_dirty_files(repo)) if (repo / ".git").exists() else False,
             pack=str(getattr(args, "pack", None) or ""))
         if _refusal:
-            console.error(f"❌ {_refusal}")
+            # 拒绝理由必须可见：--yes 会进 quiet，console.error 在 quiet 下被静默，
+            # 无人值守通道的 agent 会只看到「退出码 1、输出为空」（2026-12-13 端到端验证）。
+            console.force(f"❌ {_refusal}")
             # 预检未通过是 EX_ERROR（环境此刻不该发射），其余准入拒绝是 EX_USAGE
             sys.exit(getattr(_refusal, "exit_code", EX_USAGE))
 
@@ -1303,12 +1305,12 @@ def cmd_run(args=None):
             if spec_path is None:
                 _spec = resolve_spec(_pack, _pack_dir)
                 if _spec is not None:
-                    spec_path = _spec
+                    spec_path = Path(_spec)      # resolve_spec 返回字符串；下游按 Path 使用
             config["_pack"] = {"name": _pack.get("name"), "version": _pack.get("version"),
                                "verification_commands": _pack.get("verification_commands") or [],
                                "gate": _pack.get("gate") or {}}
             console.print(f"📦 场景包: {_pack.get('name')} v{_pack.get('version')}"
-                          + (f"（spec: {spec_path.name}）" if spec_path is not None else ""))
+                          + (f"（spec: {Path(spec_path).name}）" if spec_path is not None else ""))
         except PackError as e:
             console.error(f"场景包加载失败: {e}")
             sys.exit(EX_USAGE)

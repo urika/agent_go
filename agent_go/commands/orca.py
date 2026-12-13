@@ -62,6 +62,7 @@ def register(subparsers, dispatch_map):
     template.add_argument("--pack", required=True, help="场景包名称")
     template.add_argument("--repo", required=True, help="目标仓库的主检出路径")
     template.add_argument("--run-id", default="", dest="run_id", help="运行编号；不给则按当前时间生成")
+    template.add_argument("--task", default="", help="任务文本（run 的位置参数）；不给则用「按场景包 … 的规格执行任务」")
     template.add_argument("--json", action="store_true", dest="json_mode", help="JSON 输出")
     selfcheck = group.add_parser("selfcheck", help="启动自检：核对代理把本会话的请求强制走本地")
     selfcheck.add_argument("--model", default="", help="自检请求用的模型；不给则取 ANTHROPIC_MODEL")
@@ -116,7 +117,8 @@ def _inbound(console, action: str, args, as_json: bool) -> None:
 
         if action == "template":
             result = orca_inbound.template(str(args.pack), str(args.repo), config,
-                                           run_id=str(getattr(args, "run_id", "") or ""))
+                                           run_id=str(getattr(args, "run_id", "") or ""),
+                                           task=str(getattr(args, "task", "") or ""))
             if as_json:
                 console.data(result)
             else:

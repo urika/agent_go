@@ -738,11 +738,23 @@ class TestTemplate:
         assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:4000"
         assert env["ANTHROPIC_CUSTOM_HEADERS"] == f"X-Claude-Code-Session-Id: {key}\nX-Proxy-Route-To: local"
         assert env["AGENT_GO_ORIGIN"] == "orca:auto:run-42"
-        assert f"agent_go run --pack demo --repo {tmp_path.resolve()} --yes" in result["prompt"]
+        import shlex
+        run_line = result["run_command"]
+        assert run_line == " ".join(shlex.quote(p) for p in (
+            "agent_go", "run", str(tmp_path.resolve()), "按场景包 demo 的规格执行任务",
+            "--yes", "--pack", "demo")), run_line
+        assert "--repo" not in run_line, "run 的仓库是位置参数，没有 --repo"
+        assert result["prompt"] == f"只执行下面这一条命令，然后原样报告它的输出，不要做别的：\n{run_line}"
         assert "--provider claude" in result["automation_command"]
         assert f"--workspace path:{tmp_path.resolve()}" in result["automation_command"]
         assert "--precheck 'agent_go orca precheck'" in result["automation_command"]
         assert result["precheck_command"] == "agent_go orca precheck"
+
+    def test_custom_task_text_is_positional(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(oi, "load_pack_info", lambda name: {"name": "demo", "version": "1", "title": "t", "description": ""})
+        result = oi.template("demo", str(tmp_path), _config(tmp_path), task="修 CI 的三个失败用例")
+        assert result["run_command"].startswith(f"agent_go run {tmp_path.resolve()} ")
+        assert "修 CI 的三个失败用例" in result["run_command"] and "--pack demo" in result["run_command"]
 
     def test_run_id_is_generated_per_render(self, tmp_path, monkeypatch):
         monkeypatch.setattr(oi, "load_pack_info", lambda name: {"name": "demo", "version": "1", "title": "t", "description": ""})

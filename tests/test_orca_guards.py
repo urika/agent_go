@@ -191,6 +191,16 @@ class TestRunAdmission:
     def test_semi_supervised_run_passes(self):
         assert ob.run_refusal(INBOUND_ON, origin_value="orca:submit") is None
 
+    def test_refusal_is_visible_even_in_quiet_mode(self, home, tmp_path, monkeypatch, capsys):
+        """--yes 进 quiet，拒绝理由仍要打印：无人值守的 agent 只能靠这段输出诊断。"""
+        monkeypatch.setenv(ob.ENV_ORIGIN, "orca:submit")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        with pytest.raises(SystemExit):
+            _run_cmd_run(home, {"behavior": {}}, repo)
+        captured = capsys.readouterr()
+        assert "inbound_enabled" in (captured.out + captured.err)
+
     def test_cmd_run_refuses_before_creating_task_dir(self, home, tmp_path, monkeypatch):
         monkeypatch.setenv(ob.ENV_ORIGIN, "orca:submit")
         repo = tmp_path / "repo"
