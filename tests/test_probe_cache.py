@@ -148,3 +148,45 @@ class TestVerifyCacheSemantics:
         """旧形态播种（裸 tuple）仍视为有效命中（test_executor 播种语义兼容）。"""
         ex._local_verify_cache["http://seed"] = (False, "glm-4.7")
         assert ex._verify_local_backend("http://seed") == (False, "glm-4.7")
+
+
+class TestModelProbeFileLayer:
+    """model 探测的值是 str，不是 tuple——文件层必须原样存取。
+
+    回归：2026-12-13 之前 `_probe_store` 对 str 做 `list(value)`，模型名被拆成单字符 list
+    落盘；别的进程（web 派发/批跑每个任务一个新进程）从文件层读回的是 `('m', 'l', …)`，
+    探测失败的空串则读回非空的 `"()"`。两种结果都进了计量记录的模型字段。
+    """
+
+    def test_model_name_survives_file_layer(self):
+        ex._probe_store({}, "model", "http://localhost:4000", "mlx-community/Qwen3.6-27B-4bit", True)
+        hit = ex._probe_lookup({}, "model", "http://localhost:4000")
+        assert hit == "mlx-community/Qwen3.6-27B-4bit"
+
+    def test_failed_model_probe_stays_empty(self):
+        ex._probe_store({}, "model", "http://localhost:4000", "", False)
+        assert ex._probe_lookup({}, "model", "http://localhost:4000") == ""
+
+    def test_legacy_char_list_entry_is_a_miss(self):
+        """旧格式（单字符 list）的 model 条目读回的是垃圾：按未命中处理，触发重探。"""
+        import json
+        import time
+
+        ex._PROBE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ex._PROBE_CACHE_PATH.write_text(json.dumps({"schema": 1, "entries": {
+            "model|http://localhost:4000": {"v": list("Qwen3.6"), "ok": True, "ts": time.time()}}}))
+        assert ex._probe_lookup({}, "model", "http://localhost:4000") is None
+
+    def test_tuple_values_unaffected(self):
+        ex._probe_store({}, "route", "http://x|m", ("local", "Qwen3.6", ""), True)
+        assert ex._probe_lookup({}, "route", "http://x|m") == ("local", "Qwen3.6", "")
+
+    def test_probe_local_model_reads_file_layer_intact(self, monkeypatch):
+        """端到端：新进程在 TTL 内拿到真实模型名，不重发探测。"""
+
+        def must_not_call(req, timeout=0):
+            raise AssertionError("文件层命中时不应重发探测")
+
+        ex._probe_store({}, "model", "http://localhost:4000", "Qwen3.6-27B", True)
+        monkeypatch.setattr("urllib.request.urlopen", must_not_call)
+        assert ex._probe_local_model("http://localhost:4000/") == "Qwen3.6-27B"

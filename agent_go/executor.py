@@ -10,7 +10,7 @@ import json
 import threading
 from dataclasses import replace as _ctx_replace
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Union
 
 from .console import _LazyConsole
 from .config import log_event, safe_input, meter_event, write_censored_event
@@ -158,21 +158,33 @@ _probe_cache_lock = threading.Lock()
 
 
 def _probe_cache_file_get(kind: str, key: str) -> Optional[tuple]:
-    """文件层读取。命中返回 (value, ok, ts)；无/过期/损坏返回 None（fail-open）。"""
+    """文件层读取。命中返回 (value, ok, ts)；无/过期/损坏返回 None（fail-open）。
+
+    值的形态随 kind：model 是 str（模型名），其余是 tuple（落盘为 list）。
+    2026-12-13 之前 str 被拆成单字符 list 落盘，别的进程读回的是垃圾；那种 model 条目按未命中处理。
+    """
     try:
         raw = json.loads(_PROBE_CACHE_PATH.read_text())
         entry = (raw.get("entries") or {}).get(f"{kind}|{key}")
-        if not isinstance(entry, dict) or not isinstance(entry.get("v"), list):
+        if not isinstance(entry, dict):
+            return None
+        v = entry.get("v")
+        value: Union[tuple, str]
+        if isinstance(v, str) and kind == "model":
+            value = v
+        elif isinstance(v, list) and kind != "model":
+            value = tuple(v)
+        else:
             return None
         ttl = _PROBE_TTL_OK_SEC if entry.get("ok") else _PROBE_TTL_FAIL_SEC
         if time.time() - float(entry.get("ts") or 0) >= ttl:
             return None
-        return (tuple(entry["v"]), bool(entry.get("ok")), float(entry.get("ts") or 0))
+        return (value, bool(entry.get("ok")), float(entry.get("ts") or 0))
     except Exception:
         return None
 
 
-def _probe_cache_file_put(kind: str, key: str, value: tuple, ok: bool) -> None:
+def _probe_cache_file_put(kind: str, key: str, value: Union[tuple, str], ok: bool) -> None:
     """文件层写入（per-pid 临时文件 + 原子替换；跨进程并发 last-writer-wins 可接受）。"""
     try:
         with _probe_cache_lock:
@@ -181,8 +193,11 @@ def _probe_cache_file_put(kind: str, key: str, value: tuple, ok: bool) -> None:
                 raw = json.loads(path.read_text()) if path.exists() else {}
             except Exception:
                 raw = {}
-            entries = raw.get("entries") if isinstance(raw, dict) and isinstance(raw.get("entries"), dict) else {}
-            entries[f"{kind}|{key}"] = {"v": list(value), "ok": bool(ok), "ts": time.time()}
+            entries: dict = {}
+            if isinstance(raw, dict) and isinstance(raw.get("entries"), dict):
+                entries = raw["entries"]
+            entries[f"{kind}|{key}"] = {"v": value if isinstance(value, str) else list(value),
+                                      "ok": bool(ok), "ts": time.time()}
             if len(entries) > 512:  # 体积护栏：探测键空间小，正常到不了；超限丢最旧一半
                 entries = dict(sorted(
                     entries.items(),
@@ -196,8 +211,10 @@ def _probe_cache_file_put(kind: str, key: str, value: tuple, ok: bool) -> None:
         pass  # 缓存写失败不影响探测主路径
 
 
-def _probe_lookup(cache: dict, kind: str, key: str) -> Optional[tuple]:
+def _probe_lookup(cache: dict, kind: str, key: str) -> Optional[Any]:
     """双层缓存读取：内存 → 文件（命中回填内存）。未命中/过期返回 None。
+
+    返回写入时的值本身：route/verify 是 tuple，model 是 str（模型名）。
 
     内存条目两种形态：(value, ok, ts)（_probe_store 写入）或裸 value tuple
     （测试播种/旧形态）——裸形态视为有效命中（不判 TTL），播种语义不变。
@@ -219,7 +236,7 @@ def _probe_lookup(cache: dict, kind: str, key: str) -> Optional[tuple]:
     return None
 
 
-def _probe_store(cache: dict, kind: str, key: str, value: tuple, ok: bool) -> None:
+def _probe_store(cache: dict, kind: str, key: str, value: Union[tuple, str], ok: bool) -> None:
     """双层写入：内存 + 文件。失败结果也写（短 TTL 退避）——这是洪泛修复的核心。"""
     entry = (value, ok, time.time())
     cache[key] = entry
