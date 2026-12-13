@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -e .
-          pip install pytest pytest-mock ruff mypy pyyaml
+          pip install pytest pytest-mock ruff mypy pyyaml types-PyYAML
 
       - name: Run tests
         run: |
