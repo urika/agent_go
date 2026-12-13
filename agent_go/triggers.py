@@ -227,8 +227,11 @@ def _eval_github_issue(rule: dict, match: dict, state: dict,
     for item in issues:
         if not isinstance(item, dict):
             continue
+        raw_number = item.get("number")
+        if raw_number is None:
+            continue
         try:
-            number = int(item.get("number"))
+            number = int(raw_number)
         except (TypeError, ValueError):
             continue
         numbers.append(number)
@@ -244,10 +247,13 @@ def _eval_interval(rule: dict, match: dict, state: dict,
                    now: datetime) -> Tuple[List[Event], Optional[StateUpdate]]:
     """距上次触发 ≥ every_minutes 分钟才触发；无上次记录（首次观察）视为到期。"""
     name = rule["name"]
+    raw_every = match.get("every_minutes")
+    if raw_every is None:
+        raise ValueError(f"interval 触发器 every_minutes 非法: {raw_every!r}")
     try:
-        every = float(match.get("every_minutes"))
+        every = float(raw_every)
     except (TypeError, ValueError):
-        raise ValueError(f"interval 触发器 every_minutes 非法: {match.get('every_minutes')!r}")
+        raise ValueError(f"interval 触发器 every_minutes 非法: {raw_every!r}")
     if every <= 0:
         raise ValueError(f"interval 触发器 every_minutes 须 > 0: {every}")
     last_iso = (state.get("interval") or {}).get(name)

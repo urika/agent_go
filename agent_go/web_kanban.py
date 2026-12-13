@@ -215,6 +215,9 @@ class WebKanbanMixin:
         def _reply_json(self, code: int, payload: Any,
                         extra_headers: Optional[dict] = None) -> None: ...
 
+        # 由组合层（BaseHTTPRequestHandler）提供；mixin 自身没有这个属性
+        headers: Any
+
     # ── 看板（Kanban）写操作 ─────────────────────────────────
 
     def _kanban_card_or_reply(self, card_id: str) -> Optional[dict]:

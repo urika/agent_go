@@ -315,7 +315,7 @@ def build_reload_context(subtask: dict, session_key: str, config: Optional[dict]
         resp = get_task_context(base_url, descriptor, session_key, turn_budget=turn_budget)
         result["task_context_fetched"] = True
         bundle = resp.get("context_bundle") if isinstance(resp, dict) else None
-        if bundle:
+        if bundle and resp:
             result["context_bundle"] = bundle
             result["pin_anchors"] = resp.get("pin_anchors") or []
         else:

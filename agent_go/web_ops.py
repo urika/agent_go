@@ -550,7 +550,7 @@ class WebOpsMixin(WebKanbanMixin):
                     logger.info("[kanban] 卡片 %s 计划确认通过 → implementation", card["id"])
             except Exception as _ke:
                 logger.warning("[kanban] 确认后流转失败: %s", _ke)
-        result = {"task_id": task_id, "stage": stage, "decision": decision, "status": "accepted"}
+        result: dict[str, Any] = {"task_id": task_id, "stage": stage, "decision": decision, "status": "accepted"}
         if acceptance_out is not None:
             result["acceptance"] = {"decision": acceptance_out["decision"], "edits": acceptance_out["edits"],
                                     "files": len(acceptance_out.get("files") or [])}

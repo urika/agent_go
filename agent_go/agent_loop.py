@@ -464,7 +464,7 @@ class AgentLoop:
 
         # API 重试：网络/限流类错误指数退避（含抖动与 Retry-After）；配置类 4xx 不重试
         max_retries = max(1, int(max_retries))
-        last_error = None
+        last_error: Optional[Exception] = None
         response_data = None
         for attempt in range(1, max_retries + 1):
             try:

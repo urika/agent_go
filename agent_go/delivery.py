@@ -304,7 +304,7 @@ def finalize_delivery(
             except Exception:  # noqa: BLE001
                 scope = {"status": "unknown", "changed_paths": []}
         if task_dir is not None:
-            facts = load_anchor_facts(task_dir, scope, meta)
+            facts = load_anchor_facts(Path(task_dir), scope, meta)
 
     base = evaluate_accepted_delivery(meta, repo)
     if facts is None:

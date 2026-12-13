@@ -188,13 +188,16 @@ class LocalModelManager:
     def status(self) -> Dict[str, Any]:
         """只读状态汇总（不抛错；不可达字段降级为 None/False/""）。"""
         api = self._api_status() or {}
-        backend = api.get("backend") if isinstance(api.get("backend"), dict) else {}
-        proxy_info = api.get("proxy") if isinstance(api.get("proxy"), dict) else {}
+        raw_backend = api.get("backend")
+        backend = raw_backend if isinstance(raw_backend, dict) else {}
+        raw_proxy = api.get("proxy")
+        proxy_info = raw_proxy if isinstance(raw_proxy, dict) else {}
         metrics = self._metrics() or {}
         loaded = str((backend or {}).get("model_name") or "")
         if not loaded:
             loaded = self._loaded_model_fallback()
-        engines = api.get("local_engines") if isinstance(api.get("local_engines"), list) else []
+        raw_engines = api.get("local_engines")
+        engines = raw_engines if isinstance(raw_engines, list) else []
         return {
             "proxy_url": self.proxy_url,
             "manage_script": str(self.manage_script),
@@ -255,7 +258,8 @@ class LocalModelManager:
             return {"level": level, "reasons": reasons, "advice": advice,
                     "proxy_url": self.proxy_url, "manage_script": script}
 
-        backend = api.get("backend") if isinstance(api, dict) and isinstance(api.get("backend"), dict) else {}
+        raw_backend = api.get("backend") if isinstance(api, dict) else None
+        backend = raw_backend if isinstance(raw_backend, dict) else {}
         if api is None:  # /api/status 缺失但 /v1/models 可达：旧代理契约，只判"可达"
             level = LEVEL_HEALTHY if self._loaded_model_fallback() else LEVEL_BACKEND_DOWN
             reasons.append("代理 /api/status（契约 api_version≥2）不可用：回退 /v1/models 判定（旧代理兼容）")

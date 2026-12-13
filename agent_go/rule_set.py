@@ -721,7 +721,7 @@ def holdout_sha_of(report: Dict[str, Any]) -> str:
 NUMERIC_THRESHOLD_CAP = 20
 
 
-def _threshold_points(values: Sequence[float], cap: int = NUMERIC_THRESHOLD_CAP) -> List[float]:
+def _threshold_points(values: Iterable[float], cap: int = NUMERIC_THRESHOLD_CAP) -> List[float]:
     """阈值候选：去重排序后全取；超 ``cap`` 时取等距分位点（含 min/max）。"""
     uniq = sorted(set(values))
     if len(uniq) <= cap:

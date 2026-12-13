@@ -867,6 +867,7 @@ def meta_block(manifest: Optional[dict[str, Any]]) -> dict[str, Any]:
     """写入 meta.json 的 acceptance 段（冻结事实，不含运行态）。"""
     if not manifest:
         return {"enabled": False, "frozen": False}
+    raw_draft_cost = manifest.get("draft_cost_usd")
     return {
         "enabled": True,
         # frozen 是消费方（web 列表标识 / eval acceptance 队列归类）的判定键：有 manifest 即 True
@@ -880,8 +881,7 @@ def meta_block(manifest: Optional[dict[str, Any]]) -> dict[str, Any]:
         "sha256": {f.get("path"): f.get("sha256") for f in manifest.get("files") or []},
         "commands": list(manifest.get("commands") or []),
         "draft_model": manifest.get("draft_model", ""),
-        "draft_cost_usd": (None if manifest.get("draft_cost_usd") is None
-                           else float(manifest.get("draft_cost_usd"))),
+        "draft_cost_usd": (None if raw_draft_cost is None else float(raw_draft_cost)),
         "draft_cost_source": manifest.get("draft_cost_source", ""),
         "drafted_at": manifest.get("drafted_at", ""),
         "review_channel": manifest.get("review_channel", ""),

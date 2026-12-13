@@ -99,7 +99,7 @@ def compute_spec_mode_layers(records: list[dict[str, Any]]) -> dict[str, Any]:
     分母各自独立：任何汇总数必须同时给出两层与各自 n，禁止跨层合并成一个比率。
     `unknown` 单列在 `anchor_evidence_unknown`，不计入成功，也不计入模型能力失败。
     """
-    layers: dict[str, dict[str, Any]] = {}
+    layers: dict[str, Any] = {}
     for layer in ("anchored", "off"):
         subset = [r for r in records if is_valid_metric_task(r) and _spec_mode_layer(r) == layer]
         accepted = sum(1 for r in subset if r.get("accepted_delivery") is True)
@@ -1086,14 +1086,14 @@ def compute_acceptance_metrics(
     if window_days:
         dirs = select_recent_task_dirs(dirs, window=window_days)
 
-    cohort = {"tasks": 0, "frozen": 0, "drafted": 0, "provided": 0, "degraded": 0}
-    oracle = {"first_attempt_total": 0, "first_attempt_passed": 0,
-              "all_attempts_total": 0, "all_attempts_passed": 0,
-              "restore_events": 0, "restored_files": 0}
-    misjudge = {"command_total": 0, "rejected": 0, "not_executable_127": 0,
-                "semantic_advisory": 0}
-    review = {"reviewed_tasks": 0, "channel_counts": {}, "edits_total": 0,
-              "files_total": 0, "files_edited": 0, "minutes": []}
+    cohort: dict[str, Any] = {"tasks": 0, "frozen": 0, "drafted": 0, "provided": 0, "degraded": 0}
+    oracle: dict[str, Any] = {"first_attempt_total": 0, "first_attempt_passed": 0,
+                              "all_attempts_total": 0, "all_attempts_passed": 0,
+                              "restore_events": 0, "restored_files": 0}
+    misjudge: dict[str, Any] = {"command_total": 0, "rejected": 0, "not_executable_127": 0,
+                                "semantic_advisory": 0}
+    review: dict[str, Any] = {"reviewed_tasks": 0, "channel_counts": {}, "edits_total": 0,
+                              "files_total": 0, "files_edited": 0, "minutes": []}
     draft_cost_usd = 0.0
     draft_cost_unavailable = 0
 
