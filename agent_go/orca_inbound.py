@@ -476,13 +476,17 @@ def adopt(task_id: str, config: Optional[dict], *, sub: str = "", prompt: str = 
         _refuse_fixture(worktree, "现场 worktree")
         try:
             card_id = orca_bridge.card_id_for(str(worktree), config)
-            verdict = cleanup_verdict(str(worktree))
         except OrcaError as exc:
             raise InboundError(f"问 Orca 时出错（{exc}）。采用中止，没有写任何标记。", EX_ERROR) from exc
         if card_id is None:
+            # 先判登记：仓库没登记时不必再问清理规则（也就不会在没装 orca 的环境里误报成查询失败）
             raise InboundError(
                 "任务所属的仓库没有登记进 Orca，或这个 worktree 不可见。先由人登记："
                 f"orca repo add --path {repo or '<仓库路径>'}（登记不可撤销，agent_go 不代劳）。", EX_ERROR)
+        try:
+            verdict = cleanup_verdict(str(worktree))
+        except OrcaError as exc:
+            raise InboundError(f"问 Orca 时出错（{exc}）。采用中止，没有写任何标记。", EX_ERROR) from exc
         if verdict.get("action") != "keep":
             raise InboundError(
                 f"Orca 的清理规则不会保留这个 worktree（{verdict.get('action') or '未评估'}："
