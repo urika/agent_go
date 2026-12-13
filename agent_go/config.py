@@ -175,6 +175,12 @@ DEFAULT_CONFIG = {
         "enabled": False,               # 出站总开关（默认关）
         "inbound_enabled": False,       # 入站总开关（默认关）
         "gate_timeout_sec": 28800,      # 来源为 Orca 的运行每道停靠的上限（秒），默认 8 小时
+        # 入站预检要读的外部位置（ADR-027 D6）。都留空：预检对读不到的判据一律判「无法确认」、
+        # 不放行——要把某台机器的目录写进代码，不如让人显式配一次。
+        "proxy_url": "",                # 代理地址；空＝沿用 local_model_manager.proxy_url（会话账本 /api/sessions）
+        "engine_log": "",               # 引擎日志绝对路径（近 10 分钟有没有请求行）
+        "swe_eval_dir": "",             # swe-eval 仓根目录（批状态、批锁、取样占位三项判据）
+        "fixtures_dir": "",             # 评测 fixture 根目录；空＝本仓的 eval_suite/fixtures（D10）
     },
     "issues": {
         "enabled": False,          # 总开关（run --track-issues 可对单次运行开启）

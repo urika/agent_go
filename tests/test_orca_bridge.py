@@ -638,7 +638,11 @@ class TestConfigAndCommand:
         assert example["behavior"]["web_confirm_timeout_sec"] == DEFAULT_CONFIG["behavior"]["web_confirm_timeout_sec"] == 1800
         for key, value in DEFAULT_CONFIG["orca"].items():
             assert example["orca"].get(key) == value, f"example.json 的 orca.{key} 与 DEFAULT_CONFIG 漂移"
-        assert DEFAULT_CONFIG["orca"] == {"enabled": False, "inbound_enabled": False, "gate_timeout_sec": 28800}
+        assert DEFAULT_CONFIG["orca"] == {
+            "enabled": False, "inbound_enabled": False, "gate_timeout_sec": 28800,
+            # 入站预检要读的外部位置（ORC-3）：默认都留空，不把机器目录写死在代码里
+            "proxy_url": "", "engine_log": "", "swe_eval_dir": "", "fixtures_dir": "",
+        }
 
     def test_envelope_has_schema_version_and_gate(self, task_dir):
         (task_dir / "meta.json").write_text(json.dumps(_meta("ACCEPTED_DELIVERY")), encoding="utf-8")

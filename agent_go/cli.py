@@ -1210,10 +1210,12 @@ def cmd_run(args=None):
             flags=("--force" if getattr(args, "force", False) else "",
                    "--allow-dirty" if getattr(args, "allow_dirty", False) else "",
                    "--baseline" if getattr(args, "baseline", False) else ""),
-            dirty=bool(get_dirty_files(repo)) if (repo / ".git").exists() else False)
+            dirty=bool(get_dirty_files(repo)) if (repo / ".git").exists() else False,
+            pack=str(getattr(args, "pack", None) or ""))
         if _refusal:
             console.error(f"❌ {_refusal}")
-            sys.exit(EX_USAGE)
+            # 预检未通过是 EX_ERROR（环境此刻不该发射），其余准入拒绝是 EX_USAGE
+            sys.exit(getattr(_refusal, "exit_code", EX_USAGE))
 
     # ── A3 未提交基线处理 ──
     # worktree 从 HEAD 创建，看不到主工作区未提交改动。启动时检测 dirty：
@@ -4383,10 +4385,19 @@ def clean_task_dirs(tasks: list) -> dict:
     """删除指定任务目录 + 关联 repo 的 worktree prune + 任务 tag 清理。
 
     cmd_clean（交互确认后）与 Web 写端点（M2/R7）共用的执行层；
-    返回 {"removed": [task_dir_name...], "repos_pruned": n}。
+    返回 {"removed": [task_dir_name...], "repos_pruned": n, "skipped_adopted": [task_dir_name...]}。
+
+    现场被接管的任务（任一子任务目录下有 .adopted，ADR-027 D7）不删，列在 skipped_adopted 里：
+    人在 Orca 里修的现场不能被清掉，先由人 `agent_go orca release --task <编号>`。
     """
     import shutil as _shutil
 
+    adopted = [t.name for t in tasks if any(t.glob("*/.adopted"))]
+    if adopted:
+        logger.warning("跳过 %d 个现场被接管的任务（.adopted）: %s", len(adopted), ", ".join(adopted))
+        tasks = [t for t in tasks if t.name not in set(adopted)]
+        if not tasks:
+            return {"removed": [], "repos_pruned": 0, "skipped_adopted": adopted}
     repo_task_ids: dict[str, set] = {}
     for t in tasks:
         meta_path = t / "meta.json"
@@ -4410,7 +4421,7 @@ def clean_task_dirs(tasks: list) -> dict:
             for tag in tag_list.stdout.strip().split("\n"):
                 if tag:
                     subprocess.run(["git", "tag", "-d", tag], cwd=repo_path, capture_output=True)
-    return {"removed": removed, "repos_pruned": len(repo_task_ids)}
+    return {"removed": removed, "repos_pruned": len(repo_task_ids), "skipped_adopted": adopted}
 
 
 def _sync_checked_out_worktree(repo_path: str, target_branch: str,
@@ -4480,6 +4491,11 @@ def cmd_clean(args=None) -> None:
     if confirm == "y":
         result = clean_task_dirs(tasks)
         console.print(f"已清理 {len(result['removed'])} 个任务")
+        _skipped = result.get("skipped_adopted") or []
+        if _skipped:
+            console.warning(f"跳过 {len(_skipped)} 个现场被接管的任务（先运行 agent_go orca release --task <编号>）:")
+            for _name in _skipped:
+                console.print(f"  {_name}")
     else:
         console.print("已取消")
 

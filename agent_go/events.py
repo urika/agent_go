@@ -28,6 +28,7 @@
 | gate_raised / gate_cleared / gate_timeout | gate_kind, event, gate_seq, task_id, sub_id, done, total, deep_link | 人工门的进入、解除、超时（ADR-027 D2；orca_bridge，仅出站开关开启时写；载荷是白名单，不带任务文本） |
 | orca_projection | event, ok, latency_ms, error | 投影到 Orca 卡片的结果，度量由此派生（ADR-027 D12） |
 | orca_reference | url | PR／issue 链接回投（ADR-027 D1） |
+| orca_adopt / orca_release | sub_id, worktree（release 只有 sub_id） | 失败子任务的现场交给人接管、以及解除在用标记（ADR-027 D7；orca_inbound） |
 """
 
 from __future__ import annotations

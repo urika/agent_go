@@ -642,6 +642,11 @@ class WebOpsMixin(WebKanbanMixin):
                     return
                 from .cli import clean_task_dirs
                 result = clean_task_dirs([td])
+                if result.get("skipped_adopted"):
+                    # ADR-027 D7：现场被接管的任务不删，由人先 release
+                    self._reply_json(409, dict(result, error="任务现场被接管（.adopted），没有清除。先运行 "
+                                                        f"agent_go orca release --task {task_id}"))
+                    return
                 _audit("tasks.delete", {"task_id": task_id}, result, True, token)
                 self._reply_json(200, result)
                 return

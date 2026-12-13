@@ -507,10 +507,17 @@ class WebKanbanMixin:
         _spec_path = str(card.get("spec_path") or "").strip()
         if _spec_path:
             _spec_path = _usable_card_spec(_spec_path, repo, card_id)
+        # ADR-027 D6（VG-19）：卡片的来源与场景包随派发传下去——origin 进子进程环境，pack 变成 --pack。
+        # 旧卡片没有这两个字段，调用形态与整合前一致。
+        _extra: dict = {}
+        if card.get("origin"):
+            _extra["origin"] = str(card["origin"])
+        if card.get("pack"):
+            _extra["pack"] = str(card["pack"])
         task_runner.start_run(repo, task_text, parallel=parallel,
                               confirm_mode=confirm_mode, wait_for_id=False,
                               on_task_id=_on_task_id, on_exit=_on_exit,
-                              spec_path=_spec_path)
+                              spec_path=_spec_path, **_extra)
         result = {"ok": True, "status": "starting",
                   "note": "任务后台派发中（task_id 解析后自动关联并流转到 implementation 列）"}
         _audit("kanban.dispatch", {"card_id": card_id, "repo": repo}, result, True, token)

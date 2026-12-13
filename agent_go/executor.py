@@ -532,6 +532,22 @@ def _effective_config(config: Optional[dict]) -> dict:
         return {}
 
 
+def _apply_orca_route_header(env: Optional[dict], task_dir, backend_name: str) -> bool:
+    """FR-A21 限定版（ADR-027 D6）：来源为 Orca 的运行，claude CLI 的 worker 追加一行强制本地路由头。
+
+    只对 claude CLI 生效——其余 backend 不经这个头。代价是超过阈值的请求得到 413/503 而不是
+    送云：任务失败，数据不出站。对所有本地路由任务生效的全量版仍待裁决。
+    就地改 ``env``，返回是否追加了。
+    """
+    from . import orca_bridge
+    if backend_name != "claude" or env is None or not orca_bridge.task_origin(task_dir):
+        return False
+    existing = str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").rstrip("\n")
+    env["ANTHROPIC_CUSTOM_HEADERS"] = (f"{existing}\n{orca_bridge.ROUTE_HEADER}" if existing
+                                       else orca_bridge.ROUTE_HEADER)
+    return True
+
+
 def _backend_env(env: Optional[dict], worktree) -> dict:
     """构造 worker backend 子进程环境（ISSUE-58）。
 
@@ -3409,6 +3425,9 @@ def run_subtask(task_id, subtask, repo, task_dir, logger, upstream_worktrees=Non
 
     # B1：通过 BackendRegistry 分发到具体 Worker Backend。
     _eff_cfg = _effective_config(config)
+    # FR-A21 限定版（ADR-027 D6）：来源为 Orca 的运行，claude CLI 的 worker 带上强制本地路由头
+    _apply_orca_route_header(env, task_dir,
+                             resolve_backend_name(_eff_cfg, subtask, headless, _is_simple))
     _backend_ctx = BackendContext(
         task_md=task_md,
         worktree=worktree,

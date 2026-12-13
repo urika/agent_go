@@ -40,8 +40,11 @@ class TaskRunner:
 
     # ── 内部 ─────────────────────────────────────────────────
 
-    def _spawn(self, argv: list[str]) -> subprocess.Popen:
+    def _spawn(self, argv: list[str], origin: str = "") -> subprocess.Popen:
         env = os.environ.copy()
+        if origin:
+            # 卡片的 origin 进子进程环境（ADR-027 D5、D6）：run 据此写 meta.origin 并过准入
+            env["AGENT_GO_ORIGIN"] = origin
         proc = subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, env=env,
@@ -122,7 +125,7 @@ class TaskRunner:
                   wait_for_id: bool = True,
                   on_task_id: Optional[Callable[[str], None]] = None,
                   on_exit: Optional[Callable[[str, int], None]] = None,
-                  spec_path: str = "") -> str:
+                  spec_path: str = "", origin: str = "", pack: str = "") -> str:
         """启动新任务（agent_go --json run ... --yes）。
 
         confirm_mode：auto（默认，--yes 跳过计划确认）；
@@ -130,6 +133,8 @@ class TaskRunner:
         spec_path：看板卡片关联的 Task Spec。非空且文件存在时传 `--spec`，
                    使结构化需求真正进入 Plan 生成与 L1 准入；空/不存在则不传
                    （保持原行为，不因卡片字段缺失而失败）。
+        origin：卡片的来源字段，非空时注入子进程环境 AGENT_GO_ORIGIN（ADR-027 D6）。
+        pack：卡片绑定的场景包，非空时传 `--pack`。
         wait_for_id：True（默认）阻塞等待 task_id 首事件后返回；
                      False（W2.1 异步）立即返回，task_id 由后台线程解析后经 on_task_id 回调
                      注册句柄（dispatch 场景：立即响应 HTTP，不阻塞等本地模型 plan 生成）。
@@ -144,6 +149,9 @@ class TaskRunner:
             argv += ["--spec", _spec]
         elif _spec:
             logger.warning("[runner] 卡片 spec_path 不存在（不传 --spec）: %s", _spec)
+        _pack = (pack or "").strip()
+        if _pack:
+            argv += ["--pack", _pack]
         if confirm_mode == "web":
             argv += ["--confirm-mode", "web"]
         if goal is True:
@@ -151,7 +159,8 @@ class TaskRunner:
         elif goal is False:
             argv.append("--no-goal")
         try:
-            proc = self._spawn(argv)
+            # 没有来源的卡片不传 origin：调用形态与整合前一致
+            proc = self._spawn(argv, **({"origin": origin.strip()} if (origin or "").strip() else {}))
         except OSError as e:
             raise TaskRunnerError(f"无法启动 agent_go 子进程: {e}") from e
 

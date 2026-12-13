@@ -176,6 +176,7 @@ def _start_drain_timer(interval: Optional[float] = None) -> Optional[threading.T
 
     停靠中的任务不会再触发 run 或 resume，Web 台是它唯一的补投触发点：首次投递失败的
     提醒靠这里重送。只在出站投影与持久队列都开着时启动；线程是 daemon，随进程结束。
+    启动时先补投一次：Web 台不在的那段时间里积压的行，不必等到第一个周期才送出。
     """
     from . import effects, orca_bridge
     config = load_config()
@@ -185,6 +186,7 @@ def _start_drain_timer(interval: Optional[float] = None) -> Optional[threading.T
     stop = threading.Event()
 
     def loop() -> None:
+        effects.drain()
         while not stop.wait(period):
             effects.drain()
 

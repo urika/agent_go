@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -299,12 +300,21 @@ def _run_card(card: dict, timeout: int) -> Dict[str, Any]:
     spec = usable_spec_path(card.get("spec_path"), repo, label=str(card.get("id")))
     if spec:
         argv += ["--spec", spec]
-
+    # ADR-027 D6：卡片的来源与场景包随派发传下去（旧卡片两样都没有，与整合前一致）
+    origin = str(card.get("origin") or "").strip()
+    pack = str(card.get("pack") or "").strip()
+    if pack:
+        argv += ["--pack", pack]
     record: Dict[str, Any] = {
         "task_id": "", "returncode": None, "status": "", "spec_used": bool(spec),
     }
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        if origin:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                                  env=dict(os.environ, AGENT_GO_ORIGIN=origin))
+        else:
+            # 没有来源的卡片，调用形态与整合前一致
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
         stdout, returncode = proc.stdout or "", proc.returncode
     except subprocess.TimeoutExpired:
         record.update({"returncode": -1, "status": "timeout"})

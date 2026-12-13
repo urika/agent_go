@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -66,6 +67,16 @@ def _card_task_text(card: Dict[str, Any]) -> str:
     if card.get("description"):
         text += "\n\n" + str(card["description"])
     return text[:4000]
+
+
+def _card_provenance(card_id: str) -> tuple:
+    """卡片在建卡时记下的 (来源, 场景包)（ADR-027 D6）。旧卡片两样都没有；读不到卡片也按没有算。"""
+    try:
+        card = kanban.get_card(card_id) or {}
+    except Exception as exc:  # noqa: BLE001 — 读不到卡片不挡批跑，按无来源派发
+        logger.warning("[batch] 读不到卡片 %s 的来源（按无来源派发）: %s", card_id, exc)
+        return "", ""
+    return str(card.get("origin") or "").strip(), str(card.get("pack") or "").strip()
 
 
 def select_cards(*, stage: str = "implementation", limit: int = 5,
@@ -154,8 +165,19 @@ def run_batch(items: Sequence[BatchItem], *, dry_run: bool = True, keep_going: b
                                      log=logger)
             if _spec:
                 argv += ["--spec", _spec]
+        # ADR-027 D6：卡片的来源与场景包随派发传下去。来源为 Orca 的卡强制走人工门——
+        # `orca submit` 建的卡本就要由人确认，不在这里无人值守直跑。
+        _origin, _pack = _card_provenance(item.card_id)
+        if _pack:
+            argv += ["--pack", _pack]
+        if _origin.startswith("orca"):
+            argv += ["--confirm-mode", "web"]
         try:
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            if _origin:
+                proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                                      env=dict(os.environ, AGENT_GO_ORIGIN=_origin))
+            else:
+                proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             stdout, returncode = proc.stdout or "", proc.returncode
         except subprocess.TimeoutExpired:
             record.update({"status": "timeout", "timeout_sec": timeout})

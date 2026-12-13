@@ -565,7 +565,16 @@ agent_go 把任务状态**单向投影**到 Orca 的仓库卡片（评论、看�
 | `enabled` | bool | `false` | 出站总开关：门事件留痕、投影、重放、链接回投、停靠时探测 Web 台。要求 `effects.enabled=true`——`run` 启动时两者不一致即报配置错误并退出 |
 | `inbound_enabled` | bool | `false` | 入站总开关：是否接受来源为 Orca 的运行（`AGENT_GO_ORIGIN` 以 `orca` 开头）。关闭时这类 `run` 一律拒绝 |
 | `gate_timeout_sec` | int | `28800` | 来源为 Orca 的运行每道停靠的上限（秒/道），默认 8 小时。非 Orca 来源看 `behavior.web_confirm_timeout_sec` |
+| `proxy_url` | str | `""` | 代理地址（入站预检的会话账本 `GET /api/sessions`）。空＝沿用 `local_model_manager.proxy_url` |
+| `engine_log` | str | `""` | 引擎日志绝对路径（预检看最近 10 分钟有没有 `Started · request`）。空＝这一判据按「无法确认」处理 |
+| `swe_eval_dir` | str | `""` | swe-eval 仓根目录（预检的三项批状态判据：`results/experiments/*/batch.json`、`results/.batch.lock`、`scripts/probe_claim.py list`）。空＝三项都按「无法确认」 |
+| `fixtures_dir` | str | `""` | 评测 fixture 根目录（D10）。空＝本仓的 `eval_suite/fixtures` |
 | `web_host` / `web_port` | str / int | `"127.0.0.1"` / `8091` | 可选覆盖（不在默认配置里）：深链与 Web 台探测使用的地址。Web 台换了端口而没设它，卡片上的深链会失效 |
+
+**预检的语义（`agent_go orca precheck`，ADR-027 D6）**：六个「批跑进行中」判据（`pgrep -f run_agent.py`、
+swe 会话空闲不到 15 分钟、引擎日志近 10 分钟有请求、swe-eval 的批状态／批锁／取样占位）任一成立即冻结；
+再加评测 fixture 必须干净。**读不到的判据按「无法确认」处理，与冻结一样不放行**——上面四项位置留空时，
+预检不会误判为通过。来源为 `orca:auto` 的运行在 `run` 内另加一条 Web 台可达。
 
 第三个开关不在配置里：MCP 实例的环境变量 `AGENT_GO_MCP_EXPOSURE=full|readonly`（默认 `full`，
 等于现状）。它不随 `orca.*` 变化——关掉整合不会把批准权放开。

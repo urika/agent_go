@@ -117,10 +117,14 @@
     "db_path": ""
   },
   "orca": {
-    "_comment": "ADR-027 Orca 交互面整合：三个开关互相独立，默认全关＝整合前的行为。enabled＝出站（门事件留痕、投影到 Orca 卡片、重放、链接回投；要求 effects.enabled=true）；inbound_enabled＝入站（是否接受来源为 Orca 的运行，AGENT_GO_ORIGIN 以 orca 开头）；第三个开关是 MCP 实例的环境变量 AGENT_GO_MCP_EXPOSURE=full|readonly。gate_timeout_sec＝来源为 Orca 的运行每道停靠的上限（秒）",
+    "_comment": "ADR-027 Orca 交互面整合：三个开关互相独立，默认全关＝整合前的行为。enabled＝出站（门事件留痕、投影到 Orca 卡片、重放、链接回投；要求 effects.enabled=true）；inbound_enabled＝入站（是否接受来源为 Orca 的运行，AGENT_GO_ORIGIN 以 orca 开头）；第三个开关是 MCP 实例的环境变量 AGENT_GO_MCP_EXPOSURE=full|readonly。gate_timeout_sec＝来源为 Orca 的运行每道停靠的上限（秒）；proxy_url／engine_log／swe_eval_dir／fixtures_dir＝入站预检（orca precheck）要读的外部位置，留空时对应的判据按「无法确认」处理、不放行",
     "enabled": false,
     "inbound_enabled": false,
-    "gate_timeout_sec": 28800
+    "gate_timeout_sec": 28800,
+    "proxy_url": "",
+    "engine_log": "",
+    "swe_eval_dir": "",
+    "fixtures_dir": ""
   },
   "issues": {
     "_comment": "Problem ↔ Issue 联动（A6 默认关；run --track-issues 或 agent_go issues sync --yes 才外发）。platform: github（默认）|gitlab；gitlab_project 仅 platform=gitlab 时需要（如 \"group/repo\"，缺失则整批跳过并告警）",

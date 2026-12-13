@@ -195,6 +195,23 @@ agent_go orca project --task <task-id> [--dry-run] [--json]   # 按 stage 与计
 agent_go orca metrics [--task <task-id>] [--json]             # 人工介入时长、超时取消数、投递成功率、投影延迟
                                                               #   （单列，不与 Accepted Delivery 并读；由 events.jsonl 派生）
 agent_go orca smoke [--repo <path>] [--json]                  # 命令面冒烟：只读，只打本机 Orca（版本、旗标、卡片编号解析）
+agent_go orca precheck [--json]                               # 冻结预检（D6）：swe-eval 在批跑／引擎有流量／fixture
+                                                              #   不干净，任一成立即非零退出；可直接作 automation 的 --precheck
+agent_go orca submit --pack <name> --repo <path> [--dry-run] [--json]
+                                                              # 通道一（D6）：再跑一次预检，经看板建卡（automation=manual，
+                                                              #   带 origin=orca:submit 与 pack），由人在 Web 台派发；需 inbound_enabled
+agent_go orca adopt --task <task-id> [--sub <id>] [--prompt <text>] [--json]
+                                                              # 接管（D7）：只对带 .preserved 的现场；先问 Orca 能否解析、
+                                                              #   清理规则是否保留；写 .adopted，打印启动命令（不替人拉起）
+agent_go orca release --task <task-id> [--sub <id>] [--json]  # 解除 .adopted；之后 clean 才会清这个任务
+agent_go orca template --pack <name> --repo <path> [--run-id <id>] [--json]
+                                                              # 通道二（D6）环境模板：settings 的 env 块、提示词、预检与自检命令
+agent_go orca selfcheck [--model <id>] [--json]                # 启动自检：核对代理回 X-Proxy-Route-Target: local_forced
 agent_go effects list|drain|dead [--limit N] [--json]         # 持久副作用队列（ADR-023）：Orca 投影依赖它补投
-# 入站的 precheck／submit／adopt／release 尚未落地（roadmap ORC-3）。
+```
+
+**`orca submit` 建的卡与来源传播（ADR-027 D6）**：卡片新增两个可选字段 `origin` 与 `pack`（建卡时写入，
+不可后改）。三条派发路径都把 `origin` 注入子进程环境、把 `pack` 变成 `--pack`：Web 看板派发、
+`kanban batch`、`kanban orchestrate`。来源以 `orca` 开头的卡在 `kanban batch` 里强制
+`--confirm-mode web`，不在批跑里无人值守直跑。旧卡片没有这两个字段，派发与整合前一致。
 ```

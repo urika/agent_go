@@ -173,9 +173,20 @@ class TestRunAdmission:
         refusal = ob.run_refusal(INBOUND_ON, dirty=True, origin_value="orca:submit")
         assert refusal and "未提交改动" in refusal
 
-    def test_unattended_channel_stays_closed_until_precheck_lands(self):
+    def test_unattended_channel_requires_a_pack(self):
+        """通道二只对场景包开放：没有 --pack 的 orca:auto 运行连预检都不跑。"""
         refusal = ob.run_refusal(INBOUND_ON, origin_value="orca:auto:run-1")
-        assert refusal and "precheck" in refusal
+        assert refusal and "--pack" in refusal
+        assert refusal.exit_code == EX_USAGE
+
+    def test_submit_origin_does_not_precheck_inside_run(self, monkeypatch):
+        """orca:submit 的预检在 submit 建卡时做过；run 内再做等于不信任人刚亲手做的派发。"""
+        from agent_go import orca_inbound
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("run 不该为 orca:submit 跑预检")
+        monkeypatch.setattr(orca_inbound, "precheck", boom)
+        assert ob.run_refusal(INBOUND_ON, origin_value="orca:submit", pack="") is None
 
     def test_semi_supervised_run_passes(self):
         assert ob.run_refusal(INBOUND_ON, origin_value="orca:submit") is None

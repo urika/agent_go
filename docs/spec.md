@@ -380,20 +380,49 @@ replay_task(task_dir, config, *, dry_run=False) → dict    重放；与逐事�
 back_post_links(task_dir, config) → dict                 PR／issue 链接回投，同一条只挂一次
 -- 准入与守卫（D4／D5／D6／D9）
 origin(env=None) / parse_origin(value) / origin_block(env=None)
-run_refusal(config, flags, *, dirty, origin_value) → str|None   run 的准入
+run_refusal(config, flags, *, dirty, origin_value, pack="") → Refusal|None   run 的准入
 approval_refused(action, origin_value) → str|None               CLI 批准闸
 mcp_exposure(env=None) → "full"|"readonly"
+task_origin(task_dir) → dict|None            任务 meta.origin（只认 system=orca）
+under_fixture(path) → bool                   路径是否落在 eval_suite/fixtures 下（D10）
 -- 度量与冒烟
 gate_metrics(task_dirs) → dict             人工介入时长／超时取消数／投递成功率／投影延迟
 smoke(repo="") → dict                      命令面冒烟，只读
 ```
 
+`run_refusal` 返回的是 `Refusal`（`str` 的子类，带 `exit_code`）：准入拒绝为 `EX_USAGE`，
+`orca:auto` 的预检未通过为 `EX_ERROR`；既有按字符串判断「理由里含某句话」的调用不受影响。
+
+## orca_inbound.py — Orca 入站与接管（ADR-027 D6／D7／D10，ORC-3，默认关）
+
+```
+-- 预检（D6）：六个「批跑进行中」判据 + 评测 fixture 干净；读不到算「无法确认」，不放行
+precheck(config, *, require_web=False) → {ok, frozen, reasons, checks[], fixtures, web_ok, checked_at}
+check_fixtures(config) → {clean, checked, dirty[], detail}      D10 机器面第 3 处
+proxy_url(config) / engine_log_path(config) / swe_eval_dir(config) / fixtures_dir(config)
+-- 通道一：submit 建卡
+submit(pack, repo, config, *, dry_run=False) → {ok, card_id, card, precheck}
+load_pack_info(name) → {name, version, title, description}      包不可用抛 InboundError
+-- 接管与释放（D7）
+adopt(task_id, config, *, sub="", prompt="") → {ok, adopted[], notes[]}
+release(task_id, *, sub="") → {ok, released[]}
+adopted_markers(task_dir) / default_prompt(...) / launch_command(worktree, prompt) / cleanup_verdict(worktree)
+-- 通道二：模板与启动自检
+template(pack, repo, config, *, run_id="") → {run_id, session_key, settings_env, prompt, automation_command, ...}
+selfcheck(env=None, *, model="", timeout=30.0) → {ok, route_target?, reason?}
+```
+
 数据契约（只增不改）：
 
-- `events.jsonl` 新增三类行：`gate_raised`／`gate_cleared`／`gate_timeout`
+- `events.jsonl` 的 orca 相关行：`gate_raised`／`gate_cleared`／`gate_timeout`
   （白名单 `task_id, sub_id, gate_kind, event, gate_seq, ts, done, total, deep_link`，不带任务文本）、
-  `orca_projection`（`event, ok, latency_ms, error`）、`orca_reference`（`url`）。
+  `orca_projection`（`event, ok, latency_ms, error`）、`orca_reference`（`url`）、
+  `orca_adopt`（`sub_id, worktree`）、`orca_release`（`sub_id`）。
 - 幂等键：人工门 `<task_id>:<gate_kind>:<gate_seq>`；其余事件沿用通知的内容键加 `:orca`。
+- 看板卡片新增两个**建卡时写入、不可后改**的可选字段：`origin`（`[A-Za-z0-9._:-]{1,128}`）与
+  `pack`（场景包名）。旧卡片没有这两个键，不回填；`update_card` 的白名单不含它们。
+- 任务目录下的 `<sub_id>/.adopted`：接管标记，JSON `{adopted_at, task_id, sub_id, worktree, branch, command}`。
+  有它的任务 `clean`（CLI 与 Web）跳过，`orca release` 删除。
 - `meta.json` 可选键 `origin`（ADR-027 D5）：来源为 Orca 的运行才出现。
 - `pending_confirmation.json` 可选顶层键 `repo`、`task`：仅在出站开启时写入，重放靠它们认出仍在停靠的任务。
 - effects 新增 kind `orca`（处理器 `_handle_orca_effect`）；处理器抛 `effects.Discard` 表示「不再重试」，

@@ -312,6 +312,41 @@ class TestDispatch:
         assert code == 200, d
         assert captured["spec_path"] == str(spec)
 
+    def test_dispatch_passes_origin_and_pack(self, ops_server, ops_env, monkeypatch):
+        """ADR-027 D6：经 orca submit 建的卡，派发时 origin 进子进程环境、pack 变成 --pack，
+        且 automation=manual 照旧强制走人工确认。旧卡片没有这两个字段，派发时不传。"""
+        captured = {}
+
+        def fake_run(repo, task, parallel=1, goal=None, confirm_mode="auto",
+                     wait_for_id=True, on_task_id=None, on_exit=None, spec_path="", origin="", pack=""):
+            captured.update(origin=origin, pack=pack, confirm_mode=confirm_mode)
+            return (on_task_id(TID) if on_task_id else None) or TID
+
+        monkeypatch.setattr(ws.task_runner, "start_run", fake_run)
+        card = kb.create_card("Orca 建的卡", "implementation", stage="implementation", repo="/tmp",
+                              automation="manual", origin="orca:submit", pack="demo")
+        code, d = _post(f"{ops_server}/api/kanban/cards/{card['id']}/dispatch", {})
+        assert code == 200, d
+        assert captured == {"origin": "orca:submit", "pack": "demo", "confirm_mode": "web"}
+
+    def test_delete_adopted_task_answers_409(self, ops_server, ops_env):
+        """ADR-027 D7：现场被接管（.adopted）的任务不删，提示先 orca release。"""
+        _mk_task(ops_env, TID)
+        sub_dir = ops_env / TID / "sub-1"
+        sub_dir.mkdir(parents=True)
+        (sub_dir / ".adopted").write_text("{}", encoding="utf-8")
+        req = urllib.request.Request(f"{ops_server}/api/tasks/{TID}", method="DELETE",
+                                     data=json.dumps({"confirm": True}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                code, d = r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            code, d = e.code, json.loads(e.read())
+        assert code == 409, d
+        assert "orca release" in d["error"] and d["skipped_adopted"] == [TID]
+        assert (sub_dir / ".adopted").exists()
+
     def test_dispatch_drops_spec_failing_l1(self, ops_server, ops_env, tmp_path, monkeypatch):
         """Spec 未过 L1 时按描述派发（不把必然失败的子进程派出去），并留告警。"""
         spec = tmp_path / "thin-spec.md"

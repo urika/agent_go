@@ -61,9 +61,13 @@ _CARD_ID_RE = re.compile(r"^card-[A-Za-z0-9-]+$")
 
 _CARD_ID_ALPHABET = string.ascii_lowercase + string.digits
 
-# update_card 允许修改的字段白名单
+# update_card 允许修改的字段白名单。origin 与 pack 不在其中：它们是建卡时的事实（见 create_card）。
 _UPDATABLE_FIELDS = ("title", "description", "repo", "cron", "spec_path", "automation", "approval",
                      "spec_status", "depends_on")
+
+_AUTOMATION_VALUES = ("auto", "manual", "review", "pending")
+_CARD_ORIGIN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_CARD_PACK_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 # ADR-026 §3.1.2：Spec 质量分级。**仅为展示/筛选缓存**，不作任何判定输入
 # （派发与批跑一律用当前文件重算 L1）。
@@ -527,12 +531,17 @@ def topological_waves(cards: Optional[list[dict]] = None) -> list[list[str]]:
 def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = "",
                 description: str = "", cron: str = "", spec_path: str = "",
                 depends_on: Optional[list[str]] = None,
-                spec_status: str = "") -> dict:
+                spec_status: str = "",
+                automation: str = "", origin: str = "", pack: str = "") -> dict:
     """新建卡片。type/stage/repo/依赖/spec_status 校验失败抛 KanbanError。
 
     `depends_on` 只允许引用**已存在**的卡片（ADR-026 §3.1.1）；需要引用同批尚未创建的
     卡片时用 `create_cards_with_dependencies`（两阶段建卡）。
     `spec_status` 是展示用缓存，不作判定输入。
+    `automation` 非空时覆盖分类结果（`orca submit` 建的卡固定为 manual）。
+    `origin` 与 `pack` 是卡片契约的新增可选字段（ADR-026 的变更规则；ADR-027 D6）：只在这里写，
+    不进 update_card 的白名单——来源是建档事实，不是可改的设置。旧卡片没有这两个键，不回填。
+    派发时 `origin` 进子进程环境，`pack` 变成 `--pack`。
     """
     title = (title or "").strip()
     if not title:
@@ -543,6 +552,15 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
     _validate_repo(type, repo)
     if spec_status and spec_status not in SPEC_STATUSES:
         raise KanbanError(f"非法 spec_status: {spec_status!r}（须为 {'/'.join(SPEC_STATUSES)}）")
+    automation = (automation or "").strip()
+    if automation and automation not in _AUTOMATION_VALUES:
+        raise KanbanError(f"非法 automation: {automation!r}（须为 {'/'.join(_AUTOMATION_VALUES)}）")
+    origin = (origin or "").strip()
+    pack = (pack or "").strip()
+    if origin and not _CARD_ORIGIN_RE.match(origin):
+        raise KanbanError(f"非法 origin: {origin!r}（不超过 128 字符，字符集 [A-Za-z0-9._:-]）")
+    if pack and not _CARD_PACK_RE.match(pack):
+        raise KanbanError(f"非法 pack: {pack!r}（场景包名：字母、数字、. _ -）")
     with _lock, _interprocess_lock():
         board = load_board()
         now = _now_iso()
@@ -555,7 +573,7 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
             "description": description or "",
             "spec_path": spec_path or "",
             "cron": (cron or "").strip(),
-            "automation": classify_automation(title, description, spec_path),
+            "automation": automation or classify_automation(title, description, spec_path),
             "task_ids": [],
             "archived": False,
             "created": now,
@@ -566,7 +584,11 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
             card["depends_on"] = validate_depends_on(str(card["id"]), depends_on, board)
         if spec_status:
             card["spec_status"] = spec_status
-        _append_history(card, "create", note=f"创建于 {stage}")
+        if origin:
+            card["origin"] = origin
+        if pack:
+            card["pack"] = pack
+        _append_history(card, "create", note=f"创建于 {stage}" + (f"（来源 {origin}）" if origin else ""))
         board["cards"].append(card)
         _save_board(board)
     return card

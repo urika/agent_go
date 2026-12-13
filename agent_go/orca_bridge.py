@@ -35,12 +35,16 @@ from typing import Any, Callable, Iterable, Optional
 
 from . import effects, events
 from .config import AGENT_GO_DIR
+from .exit_codes import EX_ERROR, EX_USAGE
 
 logger = logging.getLogger(__name__)
 
 ENV_ORIGIN = "AGENT_GO_ORIGIN"
 ENV_MCP_EXPOSURE = "AGENT_GO_MCP_EXPOSURE"
 ORIGIN_PREFIX = "orca"
+ORIGIN_AUTO_PREFIX = ORIGIN_PREFIX + ":auto"   # 无人值守来源：automation 直接拉起
+ORIGIN_SUBMIT = ORIGIN_PREFIX + ":submit"    # 经 `orca submit` 建卡、由人派发
+ROUTE_HEADER = "X-Proxy-Route-To: local"      # 强制本地路由：逐字小写，写错会被当成没带头
 
 DEFAULT_GATE_TIMEOUT_SEC = 1800        # 与 web_confirm.DEFAULT_TIMEOUT_SEC 相同：保持现状
 ORCA_ORIGIN_GATE_TIMEOUT_SEC = 28800   # 来源为 Orca 的运行：8 小时
@@ -186,32 +190,60 @@ def origin_block(env: Optional[dict] = None) -> tuple:
     return block, None
 
 
+class Refusal(str):
+    """准入拒绝的理由，带着 ``run`` 该用的退出码。
+
+    是 str 的子类：调用方按字符串打印，既有的「理由里含某句话」判断照常成立。
+    """
+
+    exit_code: int
+
+    def __new__(cls, text: str, exit_code: int = EX_USAGE) -> "Refusal":
+        self = super().__new__(cls, text)
+        self.exit_code = int(exit_code)
+        return self
+
+
+def task_origin(task_dir: Path) -> Optional[dict]:
+    """任务 ``meta.json`` 里的来源；不是 Orca 来源、或读不到时返回 None。"""
+    block = _dict(_load_meta(Path(task_dir)).get("origin"))
+    return block if block.get("system") == "orca" else None
+
+
 def run_refusal(config: Optional[dict], flags: Iterable[str] = (), *, dirty: bool = False,
-                origin_value: Optional[str] = None) -> Optional[str]:
+                origin_value: Optional[str] = None, pack: str = "") -> Optional[str]:
     """``run`` 的准入（ADR-027 D6、D9）：来源为 Orca 的运行被拒绝的原因；不拒绝返回 None。
 
     - 入站开关关闭：来源为 Orca 的运行一律拒绝。
     - ``--force``、``--allow-dirty``、``--baseline`` 由 run 强制拒绝，不靠提示词。
       主工作区有未提交改动时同样拒绝：交互式的「先 commit 为基线」与 ``--baseline`` 等效。
-    - 无人值守通道（``orca:auto``）要等 ``orca precheck`` 落地才开放，在此之前不放行。
+    - 无人值守通道（``orca:auto``）只对场景包开放，且 ``run`` 自己再跑一次预检：Orca 界面的
+      Run now 与 ``orca automations run`` 都会绕过 ``--precheck``。判冻结则拒绝，退出码 ``EX_ERROR``。
+    - ``orca:submit`` 在 ``run`` 内不预检：预检在 ``submit`` 建卡时做过，人是刚亲手派发的。
     来源不是 Orca 时恒为 None，既有行为不变。
     """
     value = origin() if origin_value is None else origin_value
     if not is_orca_origin(value):
         return None
     if not inbound_enabled(config):
-        return (f"来源为 Orca（AGENT_GO_ORIGIN={value}）的运行需要先开启入站："
-                "把 orca.inbound_enabled 设为 true，或去掉来源标记。")
+        return Refusal(f"来源为 Orca（AGENT_GO_ORIGIN={value}）的运行需要先开启入站："
+                       "把 orca.inbound_enabled 设为 true，或去掉来源标记。")
     used = [flag for flag in flags if flag]
     if used:
-        return (f"来源为 Orca 的运行不接受 {' '.join(used)}：这些旗标会绕过人工门，"
-                "或替人处理目标仓库里未提交的改动。去掉后重试。")
+        return Refusal(f"来源为 Orca 的运行不接受 {' '.join(used)}：这些旗标会绕过人工门，"
+                       "或替人处理目标仓库里未提交的改动。去掉后重试。")
     if dirty:
-        return ("主工作区有未提交改动，而本次运行的来源是 Orca：agent_go 不替人决定怎么处理这些改动。"
-                "请人先提交或收起它们。")
-    if value.startswith(ORIGIN_PREFIX + ":auto"):
-        return ("无人值守通道（orca:auto）要等 `agent_go orca precheck` 落地后才开放（roadmap ORC-3）。"
-                "半无人值守请走 `agent_go orca submit`。")
+        return Refusal("主工作区有未提交改动，而本次运行的来源是 Orca：agent_go 不替人决定怎么处理这些改动。"
+                       "请人先提交或收起它们。")
+    if value.startswith(ORIGIN_AUTO_PREFIX):
+        if not str(pack or "").strip():
+            return Refusal("无人值守通道（orca:auto）只对场景包开放：运行必须带 --pack <名称>。"
+                           "半无人值守请走 `agent_go orca submit`。")
+        from .orca_inbound import precheck
+        report = precheck(config, require_web=True)
+        if not report["ok"]:
+            return Refusal("预检未通过，本次运行不启动（没有建任务目录）：" + "；".join(report["reasons"]),
+                           EX_ERROR)
     return None
 
 
@@ -647,6 +679,11 @@ def _under_fixture(path: str) -> bool:
     normalized = "/" + str(path or "").replace("\\", "/").lower()
     marker = "/eval_suite/fixtures"
     return marker + "/" in normalized or normalized.rstrip("/").endswith(marker)
+
+
+def under_fixture(path: str) -> bool:
+    """同 ``_under_fixture``，给入站与接管用（D10 机器面第 1 处）。"""
+    return _under_fixture(path)
 
 
 def _targets(event: str, context: dict, payload: dict) -> list:
