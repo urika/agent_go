@@ -75,6 +75,14 @@ class AgentType:
     preload_skills: list[str] = field(default_factory=list)
     backend: str = "claude"
     config: dict = field(default_factory=dict)
+    # 角色卡章程字段（可选）：用户卡用于版本治理；内置卡恒为空串
+    version: str = ""
+    updated: str = ""
+
+
+def _charter_field(value: Any) -> str:
+    """章程字段容错读取：缺失或非字符串（数字/None/列表等）一律归一为空串。"""
+    return value if isinstance(value, str) else ""
 
 
 def load_agent_type(name: str, project_root: Optional[Path] = None) -> Optional[AgentType]:
@@ -95,6 +103,8 @@ def load_agent_type(name: str, project_root: Optional[Path] = None) -> Optional[
                     preload_skills=data.get("preload_skills", []),
                     backend=data.get("backend", "claude"),
                     config=data.get("config", {}),
+                    version=_charter_field(data.get("version")),
+                    updated=_charter_field(data.get("updated")),
                 )
             except (json.JSONDecodeError, OSError, KeyError) as e:
                 logger.debug("Failed to load agent type from %s: %s", path, e)
@@ -131,17 +141,28 @@ def list_agent_types() -> list[dict]:
                 logger.debug("Invalid JSON in agent file %s: %s", f, e)
                 continue
             overrides = name in _BUILTIN_AGENTS
+            version = _charter_field(data.get("version"))
             result.append({
                 "type": name,
                 "description": data.get("description", ""),
                 "source": "user (overrides builtin)" if overrides else "user",
+                "version": version,
+                "updated": _charter_field(data.get("updated")),
+                # 章程标记（仅用户卡）：缺 version（空串）→ missing-version
+                "charter": "ok" if version else "missing-version",
             })
             seen.add(name)
 
     # 内置类型
     for name, cfg in _BUILTIN_AGENTS.items():
         if name not in seen:
-            result.append({"type": name, "description": cfg["description"], "source": "builtin"})
+            result.append({
+                "type": name,
+                "description": cfg["description"],
+                "source": "builtin",
+                "version": "",
+                "updated": "",
+            })
             seen.add(name)
 
     return result
