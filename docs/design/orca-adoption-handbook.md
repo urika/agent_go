@@ -25,5 +25,7 @@
 
 - `.adopted` 标记会被 agent_go 的 clean 清理跳过——即 `agent_go clean` 命令与 Web 台的清理任务目录功能都不会动被接管的任务（此处的 clean 指 agent_go 侧清理，与 Orca 自身的清理规则无关），接管期间现场不会被误清理；`release` 之后 clean 才会清这个任务。
 - 拉起的会话使用你自己的 Claude 配置，不走 agent_go 的模型路由与计量。
+- **会话内的 Orca 操作走 `orca-cli` 技能**（拉起会话的 Claude 环境自带，`$orca-cli` / `$orchestration` 触发；内容为 discovery stub，运行时向 `orca` 可执行文件取版本匹配指南）：读/等/发终端、评论、开关面板都用它，不要裸 `git worktree` 或 ad hoc PTY 摸 Orca 状态。
+- **边界与 ADR-027 一致**：接管会话里只做修复与本地提交；不做合并（merge 仍走 agent_go 人工门）、不代 agent_go 做验收判定。`orchestration` 技能（Orca worker fan-out）在接管会话中**不用于**分发 agent_go 的开发任务——那会与 agent_go 自身管线形成双编排（ADR-027 单接缝原则）；它只在 EXP-ORC（ORC-4）对照实验的 Orca 委派臂中使用。
 - 接管结束后执行 `orca terminal close` 关闭面板，避免残留会话占着 worktree。
 
