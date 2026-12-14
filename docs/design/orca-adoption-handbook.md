@@ -11,6 +11,7 @@
 
 - 任务所属仓库已登记进 Orca（主检出路径可被解析出卡片归属）。
 - Orca 清理规则对该任务的 worktree 评估结果为 `keep`；若已被判 `clean` 清掉，现场不复存在，无从接管。
+- 接管前先由人运行 `orca workspace cleanup preview --json`，确认该 worktree 的 `evaluation.action` 为 `keep`——`agent_go orca adopt` 会自动核对这一点，但人工先看一眼可避免白跑。
 
 ## ③ 操作步骤
 
@@ -22,7 +23,7 @@
 
 ## ④ 注意事项
 
-- `.adopted` 标记会被 Orca clean 跳过，接管期间现场不会被误清理；`release` 之后 clean 才会清这个任务。
+- `.adopted` 标记会被 agent_go 的 clean 清理跳过——即 `agent_go clean` 命令与 Web 台的清理任务目录功能都不会动被接管的任务（此处的 clean 指 agent_go 侧清理，与 Orca 自身的清理规则无关），接管期间现场不会被误清理；`release` 之后 clean 才会清这个任务。
 - 拉起的会话使用你自己的 Claude 配置，不走 agent_go 的模型路由与计量。
 - 接管结束后执行 `orca terminal close` 关闭面板，避免残留会话占着 worktree。
 
