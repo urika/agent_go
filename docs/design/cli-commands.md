@@ -187,6 +187,11 @@ agent_go rules promote <rule_id> --yes       # 提升 shadow 规则为 active
 # 新增子命令：在 agent_go/commands/ 创建 .py 文件并实现 register(subparsers, dispatch_map)。
 # 自动被 _discover_subcommands() 发现注册——不需要修改 cli.py（消除自引用接线缺口）。
 agent_go hello [--name NAME]                 # 演示插件（commands/hello.py）
+agent_go doctor [--json]                     # 环境自检（commands/doctor.py）：五项——config.json 结构与必填键
+                                             #   plan_api.base_url／git 可用且在工作树内（两项硬项）；orca 可用性（软项，
+                                             #   unavailable 不影响退出码）；effects 队列 pending（信息项，fail-open）；
+                                             #   AGENT_GO_DIR 磁盘剩余 <2GB 告警（硬项语义，告警即失败）；硬项全过退出码 0，
+                                             #   任一硬项失败退出码 1；--json 机器可读
 
 # ─── Orca 交互面整合（ADR-027，默认关；commands/orca.py）───
 agent_go orca project --task <task-id> [--dry-run] [--json]   # 按 stage 与计数重算该任务的 Orca 卡片字段

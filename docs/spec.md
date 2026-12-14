@@ -30,6 +30,7 @@ plan-diff(args)          → Plan 版本对比 (--v1/--v2)
 replay(args)             → 执行回放时间线 (--json)
 ci(args)                 → GitHub Actions workflow 生成 (--dry-run)
 mcp(args)                → MCP server (stdio / --http HTTP+SSE)
+doctor(args)             → 环境自检 (commands/doctor.py 注册器插件)：config/git/disk 硬项＋orca(软)／effects 队列(信息)，--json；任一硬项失败 EX_ERROR=1
 ```
 `run`/`resume` 支持 `--preserve-worktrees`（保留全部）/ `--no-preserve`（强制清理），
 默认仅保留 failed/blocked 子任务的 worktree 供人工审查。
@@ -283,6 +284,8 @@ load_agent_type(name, project_root)  → 用户定义 > 内置 (developer/archit
 list_agent_types()                   → 所有可用类型
 get_claude_command(agent, worktree)  → 构建 claude CLI 参数 (headless/交互/greywall)
 get_agent_env(agent)                 → AGENT_GO_AGENT_TYPE 环境变量
+AgentType.version/updated            → 角色卡章程字段 (可选；缺失/非字符串归一空串，内置卡恒为空)
+list_agent_types() 条目              → 含 version/updated/charter ("ok" | "missing-version"，仅用户卡版本治理)
 ```
 
 ## skills.py — Skill 加载

@@ -13,7 +13,7 @@ Guidance for AI coding agents working in this repository. This file keeps only c
 
 ## Project Overview
 
-agent_go is a modular Python CLI tool (118 modules, ~61,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
+agent_go is a modular Python CLI tool (119 modules, ~61,000 lines) that wraps Claude Code with a structured Plan → Decompose → Execute workflow. It calls external LLM APIs to generate execution plans, then runs each step as an isolated subtask in a git worktree with Claude Code. Supports concurrent execution, interrupt/resume/crash-recovery, config-driven role-skill mapping, verification loop with auto-retry, role-aware and difficulty-based model routing, worktree preservation for failed tasks, multi-channel notification, remote branch push, and an MCP server/client layer (agent_go can be consumed as an MCP server and can itself consume external MCP tools inside subtasks).
 
 ## Tech Stack & Build
 
@@ -40,6 +40,7 @@ agent_go resume <task-id>                                             # resume i
 agent_go recover <task-id>                                            # rebuild meta.json after SIGKILL
 agent_go inspect <task-id>                                            # preserved worktrees of failed subtasks
 agent_go review --task <task-id>                                      # aggregate result review (approve/reject)
+agent_go doctor [--json]                                              # 环境自检：config/git/orca/effects 队列/磁盘水位（硬项失败退出码 1）
 agent_go eval bench --suite golden                                    # model benchmark
 agent_go rules list / show / validate / replay / promote              # rule set pipeline CLI
 agent_go web --port 8091                                              # Web 操作台
@@ -111,7 +112,7 @@ Full text: `docs/design/runtime-design-decisions.md`.
 ## Testing
 
 ```bash
-pytest tests/                       # 4499 tests (180 files); --tb=short via pyproject addopts
+pytest tests/                       # 4522 tests (182 files); --tb=short via pyproject addopts
 pytest tests/ -k "not integration"  # unit tests only
 pytest tests/test_format_commit.py::TestFormatCommitChinese::test_feat_add
 ```
@@ -142,8 +143,8 @@ Full checklist with examples: `docs/design/code-review-checklist.md`.
 ## File Organization
 
 ```
-agent_go/           # 117 Python modules (~60,000 lines); catalog: docs/design/module-catalog.md
-tests/              # 180 test files, 4499 tests; fixtures in conftest.py
+agent_go/           # 119 Python modules (~61,000 lines); catalog: docs/design/module-catalog.md
+tests/              # 182 test files, 4522 tests; fixtures in conftest.py
 eval_suite/         # eval bench suite: golden_tasks/ m3_tasks/ phaseD_tasks/ fixtures/ baselines/, results_*.jsonl
 docs/design/        # Design docs + reference docs split out of AGENTS.md (see top table); adr/ for ADRs
 docs/archive/       # Historical code review records
