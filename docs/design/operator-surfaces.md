@@ -15,7 +15,7 @@
 | MCP 服务面 | 外部 Agent/宿主 | `agent_go mcp`（stdio）或 `mcp --http` | 7 个工具覆盖任务全生命周期 + 7 Resources + 3 Prompts | 不暴露完整 CLI；工具面封闭（新能力走 Resource 或扩 action） |
 | CLI | 人 / 脚本 | `agent_go <cmd>` | 全部能力，含 Web/MCP 未覆盖的批量与运维命令 | merge 无交互提示，调用命令本身即审批 |
 | Orca 卡片（投影面，默认关） | 人（Orca 桌面） | 仓库主检出卡片的评论／看板状态／未读 | 看到任务停靠、失败、待评审，经评论里的深链回到 Web 台处理 | 不能在 Orca 里批准；不是状态来源；agent_go 不读它（ADR-027） |
-| Orca 接管现场（默认关） | 人（Orca 桌面 + 自己的终端） | `agent_go orca adopt` 打印的 `orca agent launch` 命令 | 在失败子任务的 worktree 里让 Orca 拉起的会话修（用你自己的 Claude 配置），修完 `agent_go resume` 续跑 | agent_go 不替人拉起、不合并、不把修复当验收；`.adopted` 任务 clean 跳过，先 `orca release`（ADR-027 D7） |
+| Orca 接管现场（默认关） | 人（Orca 桌面 + 自己的终端） | `agent_go orca adopt` 打印的 `orca agent launch` 命令 | 在失败子任务的 worktree 里让 Orca 拉起的会话修（用你自己的 Claude 配置），修完 `agent_go resume` 续跑 | agent_go 不替人拉起、不合并、不把修复当验收；`.adopted` 任务 clean 跳过，先 `orca release`（ADR-027 D7）；详见 [Orca 接管手册](orca-adoption-handbook.md) |
 
 **人工例外点只有三个**：Plan 确认（`plan_confirm`）、失败审查（`failure_review`）、merge 决策（`merge`）。
 定义见 `responsibility_registry.HUMAN_EXCEPTION_ENDPOINTS`，可用 `agent_go registry <task>` 查询。
