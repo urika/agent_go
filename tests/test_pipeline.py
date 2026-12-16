@@ -1945,3 +1945,46 @@ class TestPipelineEndGateHook:
                       headless=False, parallel=1, issue_ref="", meta=_default_meta())
         assert mock_notify.call_args_list, "任务级通知照发"
 
+
+
+class TestEmptyDeliveryGuard:
+    """完成边界兜底（B1 试验读数 task-20261215-144809）：全部子任务 no_changes 且零 commit
+    的任务不得 DELIVERY_READY——commit 是唯一完成边界，零 commit＝无可交付物（false-success 兜底）。
+    """
+
+    @patch("agent_go.pipeline.subprocess.run")
+    @patch("agent_go.pipeline._worktree_prune", return_value=(True, ""))
+    @patch("agent_go.pipeline._worktree_remove", return_value=(True, ""))
+    @patch("agent_go.pipeline._set_gc_auto", return_value=("1", True, ""))
+    @patch("agent_go.pipeline.run_subtask")
+    def test_all_no_changes_never_delivers(
+        self, mock_run_subtask, mock_gc, mock_wt_remove, mock_wt_prune, mock_subproc,
+        temp_dir, logger,
+    ):
+        """唯一子任务真实执行但零产出（no_changes、无 commit）→ VERIFICATION_FAILED。"""
+        sub = _make_subtask("sub-1")
+        repo, task_dir = _setup_repo_and_task_dir(temp_dir)
+        mock_run_subtask.side_effect = [{
+            "subtask_id": "sub-1",
+            "status": "no_changes",
+            "exit_code": 0,
+            "summary": "无文件变更",
+            "worktree": "",
+            "sandbox_type": "headless",
+            "verify_ok": True,
+            "duration_sec": 28.0,
+        }]
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="", stderr=b"")
+        meta = _default_meta()
+        meta["status_schema_version"] = 1
+        meta["subtasks"] = [sub]
+        _run_pipeline([sub], repo, task_dir, logger, config={}, headless=False,
+                      parallel=1, issue_ref="", meta=meta)
+
+        final_meta = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
+        assert final_meta["status"] == "VERIFICATION_FAILED", (
+            "全部 no_changes 且零 commit 的任务不允许 DELIVERY_READY"
+        )
+        assert final_meta["results"][0]["failure_reason"] == "empty_delivery_no_commits"
+        assert not final_meta.get("delivery_branch"), "零内容任务不得创建 delivery branch"
+

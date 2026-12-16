@@ -1033,6 +1033,30 @@ def _run_pipeline_impl(confirmed: list[dict[str, Any]], repo: Path, task_dir: Pa
                 f"[完成边界] sub-{_res.get('subtask_id')} 标记 completed 但无 commit_hash "
                 f"且 failure_reason 非空（{_res.get('failure_reason','')[:40]}），修正为 failed"
             )
+    # 完成边界兜底（B1 试验读数 task-20261215-144809）：全部子任务 no_changes/无任何
+    # commit 且至少一个真实执行过（非用户跳过）→ 不允许 DELIVERY_READY。该形态实机出现过：
+    # resume 重跑的 worker 28s 零工具调用零产出，全 no_changes 仍被标记交付＝最恶劣的
+    # false-success。commit 是唯一完成边界——零 commit 的任务没有可交付物。
+    def _has_commit(r: dict) -> bool:
+        return bool(r.get("commit_hash") or r.get("commit"))
+    _executed_no_commit = [
+        r for r in results_map.values()
+        if r.get("status") in ("no_changes", "degraded")
+        and r.get("failure_class") != "user_cancelled"
+        and not _has_commit(r)
+    ]
+    if _executed_no_commit and not any(_has_commit(r) for r in results_map.values()):
+        has_failed = True
+        has_capability_failure = True
+        for r in _executed_no_commit:
+            r["status"] = "failed"
+            r["failure_class"] = r.get("failure_class") or "verification_failure"
+            r["failure_reason"] = r.get("failure_reason") or "empty_delivery_no_commits"
+        logger.warning(
+            "[完成边界] %d 个子任务真实执行但全部无 commit/无产出 → 任务判 failed，"
+            "不允许零内容交付（false-success 兜底）",
+            len(_executed_no_commit),
+        )
     has_failed = any(r.get("status") in ("failed", "blocked") for r in results_map.values())
     has_blocked = any(r.get("status") == "blocked" for r in results_map.values())
     # 能力失败优先（M0 修复）：有 failed 子任务（含其级联 blocked 下游）→ VERIFICATION_FAILED；

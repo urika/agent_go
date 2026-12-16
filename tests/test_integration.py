@@ -655,13 +655,19 @@ class TestCmdList:
 
 
 class TestNoChangesStatus:
-    """测试 10: no_changes 状态"""
+    """测试 10: no_changes 状态（完成边界兜底语义，2026-12-15 修订）
+
+    旧语义：全 no_changes → 任务 completed（B1 试验 task-20261215-144809 实机出现
+    resume 重跑 worker 零产出仍 DELIVERY_READY 的假成功）。新语义：真实执行过但
+    零 commit 的 no_changes → 任务判 failed（empty_delivery_no_commits）；
+    commit 是唯一完成边界（architecture.md）。
+    """
 
     @patch("agent_go.api.generate_plan")
     @patch("agent_go.pipeline.run_subtask")
     def test_no_changes_detected(self, mock_run, mock_gen,
                                  temp_repo, task_dir, auto_config, fast_logger):
-        """无文件变更的子任务标记为 no_changes"""
+        """无文件变更的子任务标记为 no_changes，但任务不得零内容交付（兜底为 failed）"""
         mock_gen.return_value = {
             "overview": "无变更测试",
             "steps": [
@@ -682,8 +688,9 @@ class TestNoChangesStatus:
         _run_pipeline(subtasks, temp_repo, task_dir, fast_logger,
                      auto_config, headless=True, parallel=1, issue_ref="", meta=meta)
 
-        assert meta["status"] == "completed"
-        assert meta["results"][0]["status"] == "no_changes"
+        assert meta["results"][0]["status"] == "failed"
+        assert meta["results"][0]["failure_reason"] == "empty_delivery_no_commits"
+        assert meta["status"] == "failed"
 
 
 class TestCommitPrefix:
