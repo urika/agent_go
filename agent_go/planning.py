@@ -78,6 +78,13 @@ def build_plan_repair_feedback(plan_quality: dict[str, Any], max_chars: int = 24
         if subtask_id:
             prefix += f" subtask={subtask_id}"
         lines.append(f"- {prefix}: {reason}")
+    # C3 消费侧实机教训（2026-12-15 task-20261215-153001）：planner 连续三轮写命令链
+    # （&&/;）被白名单拒——负面禁令不够，补正向白名单形态。
+    if any(str(i.get("type")) == "verification_command_rejected" for i in issues):
+        lines.append(
+            "verification 允许形态白名单（逐字套用）：`python -m pytest <本步骤测试文件> -q` 或"
+            " `python -c \"<单行导入冒烟>\"`（python -c 内禁止 ; 与 && / || 链）；除此之外一律不改写。"
+        )
     lines.append("请输出完整的新 Plan，而不是只输出修改说明。修订后必须再次通过所有确定性预检。")
     return "\n".join(lines)[:max_chars]
 
