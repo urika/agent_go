@@ -45,6 +45,50 @@ from .web_kanban import WebKanbanMixin
 logger = logging.getLogger(__name__)
 
 
+def api_delivery_evidence(task_id: str) -> tuple[Optional[dict], Optional[str]]:
+    """交付证据只读数据面（ADR-025 Spec-Anchored 交付门，Web 台可观测缺口）。
+
+    复用 `spec_anchor.load_anchor_facts`（只读消费，不改 spec_anchor.py）：
+      - 锚定任务（meta.spec_mode == "anchored"）→ (payload, None)，字段与
+        AnchorFacts 封闭结构对齐（ac_declarations/ac_evidence/scope_changed_paths
+        给计数，delivery_evidence 给完整 dict）；
+      - 非锚定任务 → (None, "not_anchored")；
+      - meta.json 缺失 / 坏 JSON / task_id 非法 / 目录不存在 → (None, "task_not_found")。
+    """
+    td = _task_dir(task_id)
+    if td is None:
+        return None, "task_not_found"
+    meta_path = td / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "task_not_found"
+    if not isinstance(meta, dict):
+        return None, "task_not_found"
+    if str(meta.get("spec_mode") or "off") != "anchored":
+        return None, "not_anchored"
+
+    from .spec_anchor import load_anchor_facts, spec_anchor_gate
+
+    facts = load_anchor_facts(td, None, meta)
+    gate_ok, gate_failures = spec_anchor_gate(facts)
+    payload = {
+        "spec_mode": facts.spec_mode,
+        "spec_hash": facts.spec_hash,
+        "snapshot_ok": facts.snapshot_ok,
+        "ac_declarations": len(facts.ac_declarations),
+        "ac_evidence": len(facts.ac_evidence),
+        "scope_status": facts.scope_status,
+        "scope_changed_paths": len(facts.scope_changed_paths),
+        "delivery_evidence_status": facts.delivery_evidence_status,
+        "delivery_evidence": facts.delivery_evidence,
+        "trace_status": facts.trace_status,
+        "gate_ok": gate_ok,
+        "gate_failures": gate_failures,
+    }
+    return payload, None
+
+
 class WebOpsMixin(WebKanbanMixin):
     """写处置端点 mixin（由 web_handler.WebHandler 组合进 HTTP handler）。
 

@@ -1,4 +1,4 @@
-"""持久副作用队列运维命令（P0/ADR-023）：list / drain / dead。
+"""持久副作用队列运维命令（P0/ADR-023）：list / drain / dead / retry。
 
 注册器模式（ADR-021）：本文件由 cli._discover_subcommands 自动发现，无需改 cli.py。
 默认队列为空且功能默认关闭——任何动作都安全。
@@ -9,9 +9,14 @@ from __future__ import annotations
 
 def register(subparsers, dispatch_map):
     parser = subparsers.add_parser(
-        "effects", help="持久副作用队列（P0/ADR-023，默认关）：list/drain/dead")
-    parser.add_argument("action", nargs="?", choices=["list", "drain", "dead"],
-                        default="list", help="list=待执行队列；drain=立即补投；dead=已放弃")
+        "effects", help="持久副作用队列（P0/ADR-023，默认关）：list/drain/dead/retry")
+    parser.add_argument("action", nargs="?", choices=["list", "drain", "dead", "retry"],
+                        default="list",
+                        help="list=待执行队列；drain=立即补投；dead=已放弃；"
+                             "retry=重放 dead 行（位置参数一或多个 id，仅对 dead 行生效："
+                             "generation+1、重新到期、attempts 归零重给满退避预算）")
+    parser.add_argument("ids", nargs="*", metavar="id",
+                        help="retry 的目标行 id（可多个；其他 action 忽略）")
     parser.add_argument("--limit", type=int, default=0,
                         help="drain 单次最多处理条数（0=不限）")
     parser.add_argument("--json", action="store_true", dest="json_mode",
@@ -27,6 +32,20 @@ def cmd_effects(args) -> None:
     action = getattr(args, "action", "list")
     as_json = bool(getattr(args, "json_mode", False))
     limit = int(getattr(args, "limit", 0) or 0)
+
+    if action == "retry":
+        ids = list(getattr(args, "ids", None) or [])
+        result = effects.retry(ids)
+        if as_json:
+            console.data(result)
+            return
+        for item in result["retried"]:
+            console.print(f"retried: id={item['id']}")
+        for item in result["rejected"]:
+            console.print(f"rejected: id={item['id']} reason={item['reason']}")
+        if not result["retried"] and not result["rejected"]:
+            console.print("retry: 未提供 id")
+        return
 
     if action == "drain":
         stats = effects.drain(max_items=limit or None)

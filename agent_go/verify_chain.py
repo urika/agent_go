@@ -27,6 +27,7 @@ import re
 import shlex
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -135,8 +136,12 @@ def run_external_scanners(config: dict, workdir, timeout: int = 120) -> Dict[str
     - 每条 command 逐条过 ``utils._is_safe_verification_command`` 白名单；
       不安全 → 该扫描器 status="rejected"（记录 reason），**不执行**；
     - subprocess 执行（capture_output/text/timeout，不降级 shell=True，
-      与 executor 验证命令同一执行口径；timeout 为单条子命令超时）；
-      超时/异常 → status="error"，**不抛出**（扫描器故障不打断验证链）；
+      与 executor 验证命令同一执行口径；timeout 为单条子命令超时，
+      entry 自带 ``timeout`` 字段优先，否则沿用全局 timeout）；
+      超时 → status="timeout"，异常 → status="error"，**不抛出**
+      （扫描器故障不打断验证链）；
+    - 多扫描器经 ThreadPoolExecutor 并行执行（max_workers=min(4, N)），
+      单个扫描器超时/异常只影响自身结果，不影响其他扫描器；
     - passed = (status == "executed" and exit_code == 0)；
     - all_passed：全部扫描器 passed（空列表 → True，功能关 = 零影响）；
     - blocking_failed：任一 blocking 扫描器未通过（fail/error/rejected 均
@@ -153,51 +158,90 @@ def run_external_scanners(config: dict, workdir, timeout: int = 120) -> Dict[str
     ``evaluator.evaluate`` 语义评估之前，直接调用本函数（ChainEvalStrategy
     内部已内置同一顺序：机械闸 → 扫描器 → LLM 语义评估）。
     """
-    results: List[dict] = []
-    for idx, entry in enumerate(_scanner_entries(config), start=1):
-        name = str(entry.get("name") or f"scanner-{idx}")
-        command = str(entry.get("command") or "").strip()
-        blocking = bool(entry.get("blocking", False))
-        item: Dict[str, Any] = {
-            "name": name,
-            "command": command,
-            "exit_code": None,
-            "passed": False,
-            "blocking": blocking,
-            "duration_sec": 0.0,
-            "stderr_tail": "",
-            "status": "executed",
-        }
+    entries = _scanner_entries(config)
+    if not entries:
+        # 功能关：零线程池、零子进程，直接返回同形空聚合
+        return {"results": [], "all_passed": True, "blocking_failed": False}
 
-        # ── 安全门禁：逐条过白名单，不安全 → rejected，不执行 ──
-        safe, reason = _is_safe_verification_command(command)
-        if not safe:
-            item["status"] = "rejected"
-            item["reason"] = reason
-            results.append(item)
-            continue
-
-        # ── 执行（&& 链拆分逐条执行，与 executor 验证命令口径一致）──
-        start = time.time()
-        try:
-            exit_code, err = _run_scanner_command(command, str(workdir), timeout)
-            item["exit_code"] = exit_code
-            item["passed"] = exit_code == 0
-            item["stderr_tail"] = (err or "")[-_STDERR_TAIL_LIMIT:]
-        except subprocess.TimeoutExpired:
-            item["status"] = "error"
-            item["stderr_tail"] = f"timeout after {timeout}s"
-        except Exception as exc:  # 扫描器异常不允许打断验证链
-            item["status"] = "error"
-            item["stderr_tail"] = f"{type(exc).__name__}: {exc}"[:_STDERR_TAIL_LIMIT]
-        item["duration_sec"] = round(time.time() - start, 3)
-        results.append(item)
+    # 并行提交：每个 entry 一个 worker，结果按 entry 顺序回填（与串行版同序）
+    results: List[Optional[dict]] = [None] * len(entries)
+    with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+        futures = {pool.submit(_run_scanner_entry, e, i, workdir, timeout): i
+                   for i, e in enumerate(entries, start=1)}
+        for fut, i in futures.items():
+            try:
+                results[i - 1] = fut.result()
+            except Exception as exc:  # worker 内部已隔离；此处兜底池级故障
+                results[i - 1] = _scanner_fallback_entry(entries[i - 1], i, exc)
 
     return {
         "results": results,
         "all_passed": all(r["passed"] for r in results),
         "blocking_failed": any(r["blocking"] and not r["passed"] for r in results),
     }
+
+
+def _scanner_fallback_entry(entry: dict, idx: int, exc: Exception) -> dict:
+    """池级故障兜底结果（worker 正常路径不会走到这里），键集与正常条目一致。"""
+    return {
+        "name": str(entry.get("name") or f"scanner-{idx}"),
+        "command": str(entry.get("command") or "").strip(),
+        "exit_code": None,
+        "passed": False,
+        "blocking": bool(entry.get("blocking", False)),
+        "duration_sec": 0.0,
+        "stderr_tail": f"{type(exc).__name__}: {exc}"[:_STDERR_TAIL_LIMIT],
+        "status": "error",
+    }
+
+
+def _run_scanner_entry(entry: dict, idx: int, workdir, timeout: int) -> dict:
+    """执行单个扫描器条目（线程池 worker）：超时/异常在本条目内隔离。
+
+    超时取 entry 自带 ``timeout`` 字段优先（正数才生效），否则沿用全局
+    timeout；子进程调用经 ``_run_scanner_command``（capture_output 安全形态）。
+    """
+    name = str(entry.get("name") or f"scanner-{idx}")
+    command = str(entry.get("command") or "").strip()
+    blocking = bool(entry.get("blocking", False))
+    entry_timeout = entry.get("timeout")
+    if not isinstance(entry_timeout, (int, float)) or isinstance(entry_timeout, bool) \
+            or entry_timeout <= 0:
+        entry_timeout = timeout
+
+    item: Dict[str, Any] = {
+        "name": name,
+        "command": command,
+        "exit_code": None,
+        "passed": False,
+        "blocking": blocking,
+        "duration_sec": 0.0,
+        "stderr_tail": "",
+        "status": "executed",
+    }
+
+    # ── 安全门禁：逐条过白名单，不安全 → rejected，不执行 ──
+    safe, reason = _is_safe_verification_command(command)
+    if not safe:
+        item["status"] = "rejected"
+        item["reason"] = reason
+        return item
+
+    # ── 执行（&& 链拆分逐条执行，与 executor 验证命令口径一致）──
+    start = time.time()
+    try:
+        exit_code, err = _run_scanner_command(command, str(workdir), entry_timeout)
+        item["exit_code"] = exit_code
+        item["passed"] = exit_code == 0
+        item["stderr_tail"] = (err or "")[-_STDERR_TAIL_LIMIT:]
+    except subprocess.TimeoutExpired:
+        item["status"] = "timeout"
+        item["stderr_tail"] = f"timeout after {entry_timeout}s"
+    except Exception as exc:  # 扫描器异常不允许打断验证链
+        item["status"] = "error"
+        item["stderr_tail"] = f"{type(exc).__name__}: {exc}"[:_STDERR_TAIL_LIMIT]
+    item["duration_sec"] = round(time.time() - start, 3)
+    return item
 
 
 def _run_scanner_command(command: str, cwd: str, timeout: int):
@@ -226,7 +270,7 @@ def scanner_verdict(result: dict) -> str:
     status = result.get("status", "executed")
     if status == "rejected":
         return "skipped"
-    if status == "error":
+    if status in ("error", "timeout"):
         return "fail" if result.get("blocking") else "skipped"
     return "pass" if result.get("exit_code") == 0 else "fail"
 

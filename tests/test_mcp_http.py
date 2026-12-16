@@ -85,7 +85,9 @@ class TestProtocolOverHTTP:
     def test_resources_and_prompts(self, http_server):
         srv, port = http_server
         _, r = _post(port, {"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
-        assert len(r["result"]["resources"]) == 7  # 含 spec-to-test acceptance（ADR-012）
+        assert len(r["result"]["resources"]) == 8  # 含 spec-to-test acceptance（ADR-012）与 trajectory
+        uris = [x["uri"] for x in r["result"]["resources"]]
+        assert "agent_go://tasks/{task_id}/trajectory" in uris
         _, p = _post(port, {"jsonrpc": "2.0", "id": 4, "method": "prompts/list"})
         assert len(p["result"]["prompts"]) == 3
 

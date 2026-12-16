@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "exit_codes": [
+    {
+      "name": "EX_OK",
+      "value": 0,
+      "meaning": "成功"
+    },
+    {
+      "name": "EX_ERROR",
+      "value": 1,
+      "meaning": "业务/任务错误（计划被拒、任务失败、验证失败）"
+    },
+    {
+      "name": "EX_USAGE",
+      "value": 2,
+      "meaning": "参数/用法错误（无效参数、缺参、路径不存在）"
+    },
+    {
+      "name": "EX_SYSTEM",
+      "value": 3,
+      "meaning": "系统/基础设施错误（git 失败、API 失败、磁盘满）"
+    }
+  ]
+}

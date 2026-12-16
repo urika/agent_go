@@ -508,6 +508,7 @@ OpenClaw 路径同理（其 plugin SDK / MCP 工具接入等价），渠道渲�
 | **M4** | Hermes/OpenClaw 集成指南 + 示例 skill | M1 | ✅ M4 已完成 |
 | **M5** | 增量工具：`list_tasks`（任务发现 + 状态过滤）+ `cancel_task`（SIGINT 优雅暂停）；Resources（Task List/Task Summary/Latest Plan/Metering Data/Recent Log/Review Status）+ Prompts（diagnose_failure/review_and_decide/resume_or_restart） | M1 | ✅ 已实现 |
 | **M6** | spec-to-test 验收测试面（ADR-012）：`run_task` 扩 `accept_tests`/`confirm_mode`；`review_task` 扩 `acceptance`/`acceptance_review`；Resource `agent_go://tasks/{task_id}/acceptance`（冻结件+人审留痕+采纳率+运行结果） | M1 | ✅ 已实现（不新增工具，保持工具面 7） |
+| **M7** | Resource `agent_go://tasks/{task_id}/trajectory`：只读执行轨迹，任务目录 trajectory/*.jsonl 原样聚合（按文件名排序、分隔行注明来源、坏行跳过 fail-open；目录缺失返回「无轨迹数据」文本）。Resources 计数 7→8，工具面仍为 7 | M1 | ✅ 已实现 |
 | **M6** | HTTP/SSE transport（`mcp_http.py`：POST /mcp + GET /mcp SSE + GET /health，`AGENT_GO_MCP_HTTP_TOKEN` Bearer 鉴权） | M1 | ✅ 已实现 |
 
 **验收标准**（当前状态）：

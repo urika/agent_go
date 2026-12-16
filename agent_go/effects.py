@@ -152,6 +152,48 @@ def enqueue(kind: str, key: str, payload: dict, *, config: Optional[dict] = None
                 (body, ts, kind, key))
 
 
+def retry(ids: List[Any], *, config: Optional[dict] = None,
+          now: Optional[float] = None) -> Dict[str, List[dict]]:
+    """人工显式救济：重放 dead 行（`agent_go effects retry <id>...`）。
+
+    仅对数据库中 dead=1 的行生效：generation+1、dead=0、due=now、**attempts 归零**
+    （与 enqueue 幂等 upsert 保留 attempts 的语义不同——retry 是人工救济，
+    须重新给满退避预算）。非 dead 行（不存在或已 queued）计入 rejected，不抛异常。
+    沿用 enqueue 同款事务纪律（事务包裹、线程安全）。
+    """
+    cfg = config_section(config)
+    retried: List[dict] = []
+    rejected: List[dict] = []
+    if not cfg["enabled"]:
+        return {
+            "retried": [],
+            "rejected": [{"id": i, "reason": "disabled"} for i in ids],
+        }
+    ts = time.time() if now is None else now
+    path = _path_from(cfg)
+    with closing(_connect(path)) as conn, conn:
+        for raw_id in ids:
+            try:
+                row_id = int(raw_id)
+            except (TypeError, ValueError):
+                rejected.append({"id": raw_id, "reason": "invalid_id"})
+                continue
+            row = conn.execute(
+                "SELECT id, dead FROM effect WHERE id=?", (row_id,)).fetchone()
+            if row is None:
+                rejected.append({"id": raw_id, "reason": "not_found"})
+                continue
+            if not int(row[1]):
+                rejected.append({"id": raw_id, "reason": "not_dead"})
+                continue
+            conn.execute(
+                "UPDATE effect SET generation=generation+1, dead=0, due=?, attempts=0,"
+                " last_error=NULL WHERE id=?",
+                (ts, row_id))
+            retried.append({"id": raw_id})
+    return {"retried": retried, "rejected": rejected}
+
+
 def register(kind: str, handler: Handler, *, max_attempts: Optional[int] = None,
              base_backoff_seconds: Optional[float] = None,
              max_backoff_seconds: Optional[float] = None,

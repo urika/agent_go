@@ -211,6 +211,77 @@ def test_keep_going_does_not_unblock_downstream(env, monkeypatch):
         any(item["card_id"] == sibling["id"] for item in result.items)
 
 
+# ── blocked 历史写回（orchestrate_blocked）──────────────────
+
+def _blocked_history_entries(card_id: str) -> list:
+    """重新读盘，返回该卡的 orchestrate_blocked history 条目。"""
+    board = kb.load_board(force=True)
+    card = next(c for c in board["cards"] if c["id"] == card_id)
+    return [h for h in card.get("history", []) if h.get("action") == "orchestrate_blocked"]
+
+
+def test_blocked_history_upstream_not_integrated(env, monkeypatch):
+    """上游未集成 → 下游卡 history 含 orchestrate_blocked 且 blocked_by 正确。"""
+    repo = _git_repo(env)
+    parent = _card("Parent", repo=str(repo))
+    child = _card("Child", repo=str(repo), depends_on=[parent["id"]])
+    _fake_run_factory({}, monkeypatch)
+
+    result = orch.orchestrate(yes=True, auto_merge=True)
+    assert any(w["card_id"] == child["id"] for w in result.waiting)
+    entries = _blocked_history_entries(child["id"])
+    assert len(entries) == 1
+    assert entries[0]["blocked_by"] == parent["id"]
+    assert entries[0]["reason"] == "upstream_not_integrated"
+
+
+def test_blocked_history_not_written_in_dry_run(env, monkeypatch):
+    """dry-run 零副作用：不写任何 orchestrate_blocked history。"""
+    repo = _git_repo(env)
+    parent = _card("Parent", repo=str(repo))
+    child = _card("Child", repo=str(repo), depends_on=[parent["id"]])
+    _fake_run_factory({}, monkeypatch)
+
+    result = orch.orchestrate()  # 不给 yes
+    assert result.dry_run is True
+    assert _blocked_history_entries(parent["id"]) == []
+    assert _blocked_history_entries(child["id"]) == []
+
+
+def test_blocked_history_write_failure_goes_to_warnings(env, monkeypatch):
+    """卡片中途被删（写回抛异常）→ warnings 留痕，编排不崩。"""
+    a = _card("A")
+    b = _card("B", depends_on=[a["id"]])
+    _fake_run_factory({"A": "VERIFICATION_FAILED"}, monkeypatch)
+
+    real_append = kb.append_history
+
+    def flaky(card_id, action, **extra):
+        if card_id == b["id"]:
+            raise kb.KanbanError(f"卡片不存在: {card_id}")
+        return real_append(card_id, action, **extra)
+
+    monkeypatch.setattr(kb, "append_history", flaky)
+    result = orch.orchestrate(yes=True, auto_merge=True)
+    # 不崩且 blocked 判定不受影响
+    assert any(x["card_id"] == b["id"] for x in result.blocked)
+    assert any(b["id"] in w for w in result.warnings)
+
+
+def test_blocked_history_upstream_failed(env, monkeypatch):
+    """上游失败 → 下游卡 history 含 reason=upstream_failed。"""
+    a = _card("A")
+    b = _card("B", depends_on=[a["id"]])
+    _fake_run_factory({"A": "VERIFICATION_FAILED"}, monkeypatch)
+
+    result = orch.orchestrate(yes=True, auto_merge=True)
+    assert any(x["card_id"] == b["id"] for x in result.blocked)
+    entries = _blocked_history_entries(b["id"])
+    assert len(entries) == 1
+    assert entries[0]["blocked_by"] == a["id"]
+    assert entries[0]["reason"] == "upstream_failed"
+
+
 # ── 模式 B ─────────────────────────────────────────────────
 
 def test_mode_b_authorization_and_audit(env, monkeypatch):

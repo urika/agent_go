@@ -65,6 +65,7 @@ class OrchestrateResult:
     pending_merge: List[Dict[str, Any]] = field(default_factory=list)
     unintegrated: bool = False
     rejected: Optional[Dict[str, Any]] = None
+    warnings: List[str] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -73,7 +74,7 @@ class OrchestrateResult:
             "skipped": self.skipped, "items": self.items,
             "waiting": self.waiting, "blocked": self.blocked,
             "pending_merge": self.pending_merge, "unintegrated": self.unintegrated,
-            "rejected": self.rejected,
+            "rejected": self.rejected, "warnings": self.warnings,
         }
 
     @property
@@ -364,6 +365,18 @@ def _merge_authorized(card: dict, task_id: str, identity_ok: bool) -> tuple[bool
     return True, ""
 
 
+# ─── blocked 历史写回（仅真跑路径；dry-run 零副作用）──────────────────
+
+def _record_blocked_history(result: "OrchestrateResult", card_id: str,
+                            blocked_by: List[str], reason: str) -> None:
+    """给 blocked 卡写一条 orchestrate_blocked history；失败计入 warnings 不中断。"""
+    try:
+        kanban.append_history(card_id, "orchestrate_blocked",
+                              blocked_by=",".join(blocked_by), reason=reason)
+    except Exception as exc:  # noqa: BLE001 - 写回失败（如卡片已删）不得中断编排
+        result.warnings.append(f"orchestrate_blocked history 写入失败（{card_id}）: {exc}")
+
+
 def _auto_merge(card: dict, task_id: str, identity_ok: bool,
                 confirmer: str, result: OrchestrateResult) -> None:
     """按五条件执行 merge；并写 decision_log（无论成败）。"""
@@ -473,6 +486,7 @@ def orchestrate(
                 item.update({"status": "blocked", "blocked_by": blockers})
                 result.items.append(item)
                 result.blocked.append({"card_id": card_id, "blocked_by": blockers})
+                _record_blocked_history(result, card_id, blockers, "upstream_failed")
                 result.skipped += 1
                 failed.add(card_id)
                 continue
@@ -482,6 +496,11 @@ def orchestrate(
                 item.update({"status": "waiting", "unsatisfied": unmet})
                 result.items.append(item)
                 result.waiting.append({"card_id": card_id, "unsatisfied": unmet})
+                _record_blocked_history(
+                    result, card_id,
+                    [str(u.get("card_id") or "") for u in unmet if u.get("card_id")],
+                    "upstream_not_integrated",
+                )
                 result.skipped += 1
                 continue
 

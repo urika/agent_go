@@ -118,7 +118,9 @@ class TestRunExternalScanners:
             {"name": "slow", "command": BANDIT, "blocking": True}]}}
         out = run_external_scanners(cfg, tmp_path)  # 不得抛出
         (r,) = out["results"]
-        assert r["status"] == "error"
+        # 2026-12-15 语义升级（231553 并行化合并）：超时独立为 status="timeout"
+        # （原 "error"）；blocking_failed 仍按 passed=False 判 → fail-closed 不变。
+        assert r["status"] == "timeout"
         assert r["passed"] is False and r["exit_code"] is None
         assert "timeout" in r["stderr_tail"]
         assert out["blocking_failed"] is True  # blocking 扫描器超时 → fail-closed

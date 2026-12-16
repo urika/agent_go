@@ -5,6 +5,7 @@
 config.example.json 漂移防线、以及真仓投影冒烟（路径缺席时 skip）。
 """
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -223,6 +224,53 @@ class TestRender:
         assert "证据不足" in section
 
 
+class TestTruncationNotice:
+    def test_patterns_truncated_notice(self):
+        patterns = [
+            {"id": f"PT-{i:02d}", "statement": f"模式 {i}"} for i in range(8)
+        ]
+        section = sc.render_supply_section(
+            [], patterns, None, max_patterns=3, total_patterns=len(patterns),
+        )
+        assert "另有 5 条 validated 模式未展示（max_patterns 上限）" in section
+
+    def test_cards_truncated_notice(self):
+        cards = [_card(f"{i:02d}.md") for i in range(6)]
+        section = sc.render_supply_section(
+            cards, [], None, max_patterns=5, total_cards=len(cards),
+        )
+        assert "另有 6 张知识卡未展示（max_cards 上限）" not in section  # 未传 max_cards 切片参数时 cards 全量渲染
+        # 模拟 select_cards 封顶后的传入形态：2 张渲染，total=6
+        section = sc.render_supply_section(cards[:2], [], None, total_cards=6)
+        assert "另有 4 张知识卡未展示（max_cards 上限）" in section
+
+    def test_no_notice_when_not_truncated(self):
+        patterns = [{"id": "PT-a", "statement": "alpha"}]
+        cards = [_card("a.md")]
+        section = sc.render_supply_section(
+            cards, patterns, None, max_patterns=1, total_patterns=1, total_cards=1,
+        )
+        assert "未展示" not in section
+        # total 小于渲染条数也不追加
+        section = sc.render_supply_section(
+            cards, patterns, None, total_patterns=0, total_cards=0,
+        )
+        assert "未展示" not in section
+
+    def test_backward_compatible_without_totals(self):
+        patterns = [
+            {"id": f"PT-{i:02d}", "statement": f"模式 {i}"} for i in range(8)
+        ]
+        cards = [_card(f"{i:02d}.md") for i in range(4)]
+        legacy = sc.render_supply_section(cards, patterns, None, max_patterns=3)
+        explicit = sc.render_supply_section(
+            cards, patterns, None, max_patterns=3,
+            total_patterns=None, total_cards=None,
+        )
+        assert legacy == explicit
+        assert "未展示" not in legacy
+
+
 class TestBuildSupplySection:
     def test_disabled_returns_none(self, tmp_path):
         p = _write_jsonl(tmp_path / "cards.jsonl", [_card()])
@@ -334,3 +382,76 @@ class TestRealProjectionSmoke:
         selected = sc.select_cards(cards)
         assert all(c["human_review"] == "approved" for c in selected)
         assert all(c["stale"] is not True for c in selected)
+
+
+SUPPLY_ROUTER_PATH = os.environ.get(
+    "SWE_EVAL_SUPPLY_ROUTER",
+    "/Users/jinsongwang/APP/swe-eval/scripts/supply_router.py",
+)
+
+
+def _load_authority_type_notes():
+    """从 supply_router.py 源码文本解析 TYPE_NOTES 字面量（不 import/exec）。"""
+    text = Path(SUPPLY_ROUTER_PATH).read_text(encoding="utf-8")
+    start = text.find("TYPE_NOTES = {")
+    assert start != -1, f"{SUPPLY_ROUTER_PATH} 中未找到 TYPE_NOTES 赋值"
+    open_idx = text.index("{", start)
+    depth = 0
+    in_str = None
+    end = -1
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                continue
+            if ch == in_str:
+                in_str = None
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    assert end != -1, "TYPE_NOTES 字典大括号未配对闭合"
+    fragment = text[open_idx:end + 1]
+    try:
+        notes = ast.literal_eval(fragment)
+    except (ValueError, SyntaxError) as exc:
+        raise AssertionError(
+            f"TYPE_NOTES 片段无法 literal_eval 解析: {exc}\n片段: {fragment!r}"
+        ) from exc
+    assert isinstance(notes, dict), f"TYPE_NOTES 解析结果非 dict: {type(notes)}"
+    return notes
+
+
+@pytest.mark.skipif(not os.path.exists(SUPPLY_ROUTER_PATH),
+                    reason="swe-eval 仓不在本机")
+class TestTypeNotesMirror:
+    """契约 I-7：supply_consumer._TYPE_NOTES 镜像 swe-eval supply_router.TYPE_NOTES。"""
+
+    def test_type_notes_keys_match(self):
+        authority = _load_authority_type_notes()
+        assert set(sc._TYPE_NOTES) == set(authority), (
+            f"键集合不一致: supply_consumer={sorted(sc._TYPE_NOTES)} "
+            f"authority={sorted(authority)}"
+        )
+
+    def test_type_notes_texts_match(self):
+        authority = _load_authority_type_notes()
+        for key in authority:
+            assert sc._TYPE_NOTES.get(key) == authority[key], (
+                f"键 {key!r} 提示文本不一致:\n"
+                f"  supply_consumer: {sc._TYPE_NOTES.get(key)!r}\n"
+                f"  authority:       {authority[key]!r}"
+            )
+
+    def test_type_labels_cover_same_keys(self):
+        authority = _load_authority_type_notes()
+        assert set(sc._TYPE_LABELS) == set(authority), (
+            f"labels 键面与 notes 不一致: labels={sorted(sc._TYPE_LABELS)} "
+            f"authority={sorted(authority)}"
+        )

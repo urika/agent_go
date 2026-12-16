@@ -4,12 +4,16 @@
 render_history_card 为纯函数直接断言文本；spec 解析用内联 Markdown 文本。
 """
 
+import inspect
 import json
 import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from tests._instance_archive_loader import load_provider_module
 from agent_go.instance_history import (
     build_history_card,
     cfg,
@@ -469,3 +473,136 @@ class TestSpecInstanceId:
         # 模板原文中的占位行是注释形态（值位置以 # 开头）
         assert re.search(r"^instance_id:\s*#", _SPEC_TEMPLATE, re.MULTILINE)
         assert re.search(r"^instance_id:\s*#", rendered, re.MULTILINE)
+
+
+# ---- 双侧镜像守卫（ADR-022 / I-4）：agent_go.derive_instance_short ↔ swe-eval 源码 ----
+
+_CORPUS = [
+    "instance_ansible__ansible-0ea40e09d1b3e4f5",
+    "instance_ansible__ansible-42355d181a11b51ebfc56f6f4b3d9c74e01cb13b-v1055803c",
+    "plain_id_1234567890abcdefghij",
+    "x",
+    "",
+]
+
+
+class TestInstanceShortMirror:
+    """对照 swe-eval instance_archive.py 的 instance_short 派生规则做镜像断言。
+
+    对齐 I-7 先例（tests/test_supply_consumer.py）：提供侧规则经共享 loader
+    活链加载（tests/_instance_archive_loader.py），不再静态拷贝派生表达式；
+    提供侧文件缺席时 skip 而非 fail（skip-if-missing）。
+    """
+
+    @pytest.fixture(scope="class")
+    def external_short(self):
+        mod = load_provider_module()
+        if mod is None:
+            pytest.skip("swe-eval instance_archive.py 不可用（缺席环境跳过）")
+        # 提供侧派生为 main() 内联表达式：从活链加载的模块源码提取，
+        # 绑定 iid 求值——规则变更时本守卫自动跟随，而非依赖人工拷贝。
+        src = inspect.getsource(mod.main)
+        m = re.search(r"short\s*=\s*(.+)", src)
+        if m is None:
+            pytest.skip("提供侧未找到 short 派生表达式（结构漂移，需人工核对）")
+        expr = m.group(1).strip()
+
+        def external_short(iid):
+            return eval(expr, {}, {"iid": iid})  # noqa: S307 — 受控提取的提供侧表达式
+
+        return external_short
+
+    def test_corpus_mirror_matches_internal(self, external_short):
+        """逐语料断言内部实现与外部源码语义一致。"""
+        for name in _CORPUS:
+            assert derive_instance_short(name) == external_short(name), name
+
+    def test_known_rule_anchored_values(self):
+        """锚定已知规则：含 'ansible-' → 首切后段前 8 字符；否则前 20 字符。"""
+        assert derive_instance_short("instance_ansible__ansible-0ea40e09d1b3e4f5") == "0ea40e09"
+        assert derive_instance_short(
+            "instance_ansible__ansible-42355d181a11b51ebfc56f6f4b3d9c74e01cb13b-v1055803c"
+        ) == "42355d18"
+        assert derive_instance_short("plain_id_1234567890abcdefghij") == "plain_id_1234567890a"
+        assert derive_instance_short("x") == "x"
+        assert derive_instance_short("") == ""
+
+
+# ---- skip-if-missing 行为对照：提供侧缺席时守卫应 skip 而非 fail ----
+
+
+class TestInstanceShortGuardSkipsWhenProviderMissing:
+    """对照用例：monkeypatch 覆盖提供侧路径使其不存在。
+
+    断言 loader 返回 None，且守卫逻辑触发 pytest.skip（skip 而非 fail）。
+    """
+
+    def test_instance_short_guard_skips_when_provider_missing(self, monkeypatch, tmp_path):
+        """提供侧路径指向不存在文件 → load 返回 None → 守卫 skip。"""
+        missing = tmp_path / "no_such_instance_archive.py"
+        assert not missing.exists()
+        # 环境变量覆盖 loader 的提供侧路径（loader 内 provider_path() 优先读该变量）
+        monkeypatch.setenv("AGENT_GO_INSTANCE_ARCHIVE", str(missing))
+
+        mod = load_provider_module()
+        assert mod is None, "提供侧路径不存在时 loader 必须返回 None"
+
+        # 守卫逻辑镜像 TestInstanceShortMirror.external_short fixture：
+        # 加载为 None 时必须 pytest.skip，而不是继续断言导致 fail
+        def guard():
+            m = load_provider_module()
+            if m is None:
+                pytest.skip("swe-eval instance_archive.py 不可用（缺席环境跳过）")
+
+        with pytest.raises(pytest.skip.Exception):
+            guard()
+
+
+# ---- 提供侧规则漂移 → 守卫红（红对照）：漂移派生必须被守卫捕获 ----
+
+
+def _drifted_provider_main():
+    """漂移 stub：模拟提供侧派生规则变更（错误地取前 4 字符）。"""
+    short = iid[:4]
+    return short
+
+
+class _DriftedProviderModule:
+    """最小提供侧替身：仅暴露 main，供守卫提取 short 派生表达式。"""
+
+    main = staticmethod(_drifted_provider_main)
+
+
+class TestInstanceShortGuardRedOnProviderDrift:
+    """红对照用例：monkeypatch loader 返回漂移提供侧，守卫必须 fail（红）。
+
+    与 skip-if-missing 用例互为对照：缺席 → skip；漂移 → 断言错误（守卫红），
+    确保提供侧规则变更不会被静默放过。
+    """
+
+    def test_instance_short_guard_red_on_provider_drift(self, monkeypatch):
+        """提供侧派生漂移 → 守卫逐语料断言失败（AssertionError）。"""
+        # monkeypatch 模块级 loader：返回漂移 stub（用例结束自动还原）
+        monkeypatch.setattr(
+            sys.modules[__name__], "load_provider_module", lambda *a, **k: _DriftedProviderModule
+        )
+
+        # 守卫逻辑镜像 TestInstanceShortMirror.external_short fixture
+        def guard():
+            mod = load_provider_module()
+            if mod is None:
+                pytest.skip("swe-eval instance_archive.py 不可用（缺席环境跳过）")
+            src = inspect.getsource(mod.main)
+            m = re.search(r"short\s*=\s*(.+)", src)
+            if m is None:
+                pytest.skip("提供侧未找到 short 派生表达式（结构漂移，需人工核对）")
+            expr = m.group(1).strip()
+
+            def external_short(iid):
+                return eval(expr, {}, {"iid": iid})  # noqa: S307 — 受控提取的提供侧表达式
+
+            for name in _CORPUS:
+                assert derive_instance_short(name) == external_short(name), name
+
+        with pytest.raises(AssertionError):
+            guard()

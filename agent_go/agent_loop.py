@@ -19,6 +19,7 @@ import subprocess
 import logging
 import urllib.request
 import urllib.error
+from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,6 +51,74 @@ def _retry_wait(attempt: int, *, base: float = 2.0, max_wait: float = 30.0,
         except (TypeError, ValueError):
             pass
     return wait + random.uniform(0.0, wait * jitter) if wait > 0 else 0.0
+
+
+# 归因用：只读/写工具分类（与 ToolRegistry 工具面保持一致的最小集合）
+_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "Bash", "WebFetch", "mcp__proxy"})
+_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+
+
+def _normalize_args(args: Any) -> str:
+    """参数规范化摘要：稳定序列化（键排序），保证相同调用产生相同摘要。"""
+    try:
+        return json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)[:200]
+    except (TypeError, ValueError):
+        return repr(args)[:200]
+
+
+def _extract_files(seq: list) -> list:
+    """从 (tool, 规范化参数摘要) 序列中提取涉及文件路径（去重保序）。"""
+    files = []
+    for _, digest in seq:
+        try:
+            args = json.loads(digest)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(args, dict):
+            continue
+        for key in ("file_path", "path", "notebook_path", "command"):
+            val = args.get(key)
+            if isinstance(val, str) and val and val not in files:
+                files.append(val)
+                break
+    return files
+
+
+def attribute_stuck(seq: list) -> dict:
+    """从最近调用序列提取最小重复 n-gram 并生成归因（先试 n=2，覆盖不了再 n=3）。
+
+    Returns:
+        {'pattern': 'Read→Edit→Edit', 'files': [...], 'advice': ...}；
+        序列为空或找不到重复片段时 pattern 为空串、advice 为通用建议。
+    """
+    tools = [t for t, _ in seq]
+    n = len(tools)
+    pattern: list = []
+    if n >= 2:
+        for size in (2, 3):
+            if size > n:
+                break
+            # 在序列尾部找周期 size 的最小重复片段（末尾片段自重复 ≥2 次）
+            tail = tools[n - size:]
+            if tail == tools[n - 2 * size:n - size]:
+                pattern = tail
+                break
+        if not pattern:
+            pattern = tools[-2:] if n >= 2 else tools[-1:]
+    pattern_str = "→".join(pattern)
+
+    files = _extract_files(seq)
+    # 读/写分类看整个最近窗口（读-写循环的判定基于近期行为，而非仅重复片段）
+    seq_tools = set(tools)
+    has_read = bool(seq_tools & _READ_TOOLS)
+    has_write = bool(seq_tools & _WRITE_TOOLS)
+    if has_read and has_write:
+        advice = "检测到读-写循环：建议先运行验证/测试再继续写，而不是反复读改同一文件。"
+    elif has_read and not has_write:
+        advice = "纯读循环无进展：建议放宽检索关键词/换检索词，或改用其他检索方式。"
+    else:
+        advice = "重复执行相同命令无进展：建议调整参数或改用其他工具。"
+    return {"pattern": pattern_str, "files": files, "advice": advice}
 
 
 def _anthropic_messages(messages: list) -> list:
@@ -247,6 +316,10 @@ class AgentLoop:
         _scope_hints = [t for t in re.split(r"[,\s]+", scope_hint or "") if t]
         _last_sig = None
         _repeat_count = 0
+        # stuck 归因（B2 扩展）：滚动记录最近 8 次 (tool, 规范化参数摘要)，
+        # 触发提醒时提取最小重复 n-gram 生成归因文本（触发/终止逻辑不变）
+        _call_history = deque(maxlen=8)
+        _stuck_attribution = None
         _stuck_nudged = False
         stuck_detected = False
         no_progress = False
@@ -291,6 +364,7 @@ class AgentLoop:
                 self.logger.info(f"[AgentLoop] 执行 {tc['name']}(...)")
                 # stuck 检测：连续相同（工具+参数）签名计数
                 _sig = (tc["name"], json.dumps(tc["input"], ensure_ascii=False, sort_keys=True))
+                _call_history.append((tc["name"], _normalize_args(tc["input"])))
                 if _sig == _last_sig:
                     _repeat_count += 1
                 else:
@@ -332,10 +406,18 @@ class AgentLoop:
             if _repeat_count >= _stuck_threshold and not _stuck_nudged:
                 _stuck_nudged = True
                 self.logger.warning(f"[AgentLoop] stuck 检测：连续 {_repeat_count} 次重复相同工具调用")
+                _stuck_attribution = attribute_stuck(list(_call_history))
+                _attr_text = (
+                    f"【stuck 归因】重复模式：{_stuck_attribution['pattern']}；"
+                    f"涉及文件：{', '.join(_stuck_attribution['files']) or '（无）'}；"
+                    f"建议：{_stuck_attribution['advice']}"
+                )
+                self.logger.info(f"[AgentLoop] {_attr_text}")
                 messages.append({
                     "role": "user",
                     "content": "系统提示：你已连续多次重复完全相同的工具调用且没有进展。"
-                               "请换一种方式：检查之前的工具结果、调整参数或改用其他工具。",
+                               "请换一种方式：检查之前的工具结果、调整参数或改用其他工具。\n"
+                               + _attr_text,
                 })
 
             # no-progress 信号：连续多轮无成功写入（只记信号，不终止——终态判定归 wrapper 验证）
@@ -363,7 +445,7 @@ class AgentLoop:
         )
 
         # 写入汇总计量事件
-        meter_event(metering_path, {
+        _meter = {
             "role": "worker",
             "virtual_model": "agentgo-worker",
             "actual_provider": provider,
@@ -380,7 +462,11 @@ class AgentLoop:
             "no_progress": no_progress,
             "task_id": task_id,
             "subtask_id": sub_id,
-        })
+        }
+        # stuck 归因：仅在触发过时新增嵌套键（未触发则不出现，向后兼容）
+        if _stuck_attribution is not None:
+            _meter["stuck_attribution"] = _stuck_attribution
+        meter_event(metering_path, _meter)
 
         # Git add + commit + tag
         if tag_name:

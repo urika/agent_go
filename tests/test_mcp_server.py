@@ -167,11 +167,12 @@ class TestErrorModel:
 class TestResourcesPrompts:
     def test_resources_list(self, server):
         r = server._handle_resources_list()
-        assert len(r["resources"]) == 7
+        assert len(r["resources"]) == 8
         uris = [x["uri"] for x in r["resources"]]
         assert "agent_go://tasks/{task_id}/summary" in uris
         assert "agent_go://tasks/{task_id}/log/recent" in uris
         assert "agent_go://tasks/{task_id}/acceptance" in uris
+        assert "agent_go://tasks/{task_id}/trajectory" in uris
 
     def test_prompts_list(self, server):
         r = server._handle_prompts_list()
@@ -239,6 +240,30 @@ class TestResourcesPrompts:
             assert False, "should raise"
         except mcp_mod.MCPError as e:
             assert e.code == "AGENT_GO_RESOURCE_INVALID"
+
+    def test_resources_read_trajectory_with_files(self, server, tmp_path):
+        task_id = "task-res-traj"
+        td = tmp_path / task_id
+        td.mkdir()
+        traj = td / "trajectory"
+        traj.mkdir()
+        (traj / "b_second.jsonl").write_text('{"step": 1}\nnot-json-bad-line\n{"step": 2}\n', encoding="utf-8")
+        (traj / "a_first.jsonl").write_text('{"step": 0}\n', encoding="utf-8")
+        r = server._handle_resources_read(f"agent_go://tasks/{task_id}/trajectory")
+        text = r["contents"][0]["text"]
+        assert r["contents"][0]["mimeType"] == "text/plain"
+        # 按文件名排序，a 在 b 前；含来源文件名分隔行
+        assert text.index("# --- trajectory/a_first.jsonl ---") < text.index("# --- trajectory/b_second.jsonl ---")
+        # 坏行被跳过，合法行保留
+        assert '"step": 0' in text and '"step": 2' in text
+        assert "not-json-bad-line" not in text
+
+    def test_resources_read_trajectory_no_dir(self, server, tmp_path):
+        task_id = "task-res-traj-empty"
+        td = tmp_path / task_id
+        td.mkdir()
+        r = server._handle_resources_read(f"agent_go://tasks/{task_id}/trajectory")
+        assert "无轨迹数据" in r["contents"][0]["text"]
 
 
 # ── JSON-RPC protocol ─────────────────────────────────────────────
@@ -825,6 +850,8 @@ class TestAcceptanceMcpSurface:
         cfg_path.write_text(json.dumps({"spec_test": {"mcp_review": "deny"}}), encoding="utf-8")
         import agent_go.config as _cfg_mod
         monkeypatch.setattr(_cfg_mod, "CONFIG_PATH", cfg_path)
+        # 隔离环境中的 AGENT_GO_PROFILE：否则 load_config 会绕过 CONFIG_PATH 读真实 profile 配置
+        monkeypatch.delenv("AGENT_GO_PROFILE", raising=False)
         with pytest.raises(MCPError) as ei:
             server._tool_review({"task_id": task_id, "action": "acceptance_review",
                                  "acceptance_decision": "approved"}, token="tok")

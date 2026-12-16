@@ -244,8 +244,14 @@ def render_supply_section(
     *,
     instance_id: str = "",
     max_patterns: Any = 5,
+    total_patterns: Optional[int] = None,
+    total_cards: Optional[int] = None,
 ) -> str:
-    """渲染供给参考 Markdown（纯函数，不 IO）。无任何内容 → 空串。"""
+    """渲染供给参考 Markdown（纯函数，不 IO）。无任何内容 → 空串。
+
+    `total_patterns`/`total_cards` 为切片前完整列表长度；超过实际渲染条数
+    （上限封顶）时在对应段末尾追加截断提示行（形态对齐 instance_history 历史卡）。
+    """
     sections: list[str] = []
 
     if isinstance(instance_info, dict):
@@ -281,9 +287,14 @@ def render_supply_section(
             continue
         pattern_lines.append(f"- {pid}: {statement}" if pid else f"- {statement}")
     if pattern_lines:
+        body = "\n".join(pattern_lines)
+        if total_patterns is not None and total_patterns > len(pattern_lines):
+            body += (
+                f"\n- 另有 {total_patterns - len(pattern_lines)} 条 validated 模式未展示"
+                "（max_patterns 上限）"
+            )
         sections.append(
-            "### 可复用过程模式（pattern-registry/v1，validated）\n"
-            + "\n".join(pattern_lines)
+            "### 可复用过程模式（pattern-registry/v1，validated）\n" + body
         )
 
     card_lines: list[str] = []
@@ -295,8 +306,14 @@ def render_supply_section(
         source = str(card.get("source") or "").strip() or "-"
         card_lines.append(f"- `{page}` — facets: {facets}；来源：{source}")
     if card_lines:
+        body = "\n".join(card_lines)
+        if total_cards is not None and total_cards > len(card_lines):
+            body += (
+                f"\n- 另有 {total_cards - len(card_lines)} 张知识卡未展示"
+                "（max_cards 上限）"
+            )
         sections.append(
-            "### 知识卡参考（wiki-export，approved）\n" + "\n".join(card_lines)
+            "### 知识卡参考（wiki-export，approved）\n" + body
         )
 
     if not sections:
@@ -348,6 +365,7 @@ def build_supply_section(
         return render_supply_section(
             cards, patterns, info,
             instance_id=iid, max_patterns=c["max_patterns"],
+            total_patterns=len(patterns), total_cards=len(cards),
         ) or None
     except Exception as exc:  # noqa: BLE001 — 供给段绝不阻断任务
         log.warning("[asset_supply] 供给段构建失败（忽略）: %s", exc)

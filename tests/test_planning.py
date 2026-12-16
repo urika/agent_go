@@ -999,3 +999,33 @@ def test_unique_ids_no_duplicate_issue():
     ]
     full = validate_plan_quality(steps)
     assert not any(i["type"] == "duplicate_subtask_id" for i in full["blocking_issues"])
+
+
+def test_verification_repo_existing_file_no_warning(tmp_path):
+    """T-C2 消费侧 r3 实机（task-20261216-152831）：增补仓库中已存在的测试文件
+    → 文件执行时必然可跑，计划内归属不构成失败风险，不告警。"""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_review_ledger.py").write_text("def test_x():\n    pass\n")
+    steps = [
+        {"id": "sub-1", "files": ["agent_go/review_ledger.py"],
+         "verification": "pytest tests/test_review_ledger.py"},
+        {"id": "sub-3", "files": ["tests/test_review_ledger.py"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_review_ledger.py"},
+    ]
+    full = validate_plan_quality(steps, repo=tmp_path)
+    assert not any(w["type"] == "verification_file_mismatch" for w in full["warnings"])
+
+
+def test_verification_repo_missing_file_still_warns(tmp_path):
+    """repo 给定但文件不在 → 形态③（上游验证下游才创建的文件）仍告警，条件化文案生效。"""
+    (tmp_path / "tests").mkdir()
+    steps = [
+        {"id": "sub-1", "files": ["agent_go/review_ledger.py"],
+         "verification": "pytest tests/test_review_ledger.py"},
+        {"id": "sub-3", "files": ["tests/test_review_ledger.py"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_review_ledger.py"},
+    ]
+    full = validate_plan_quality(steps, repo=tmp_path)
+    m = [w for w in full["warnings"]
+         if w["type"] == "verification_file_mismatch" and w["subtask_id"] == "sub-1"]
+    assert len(m) == 1 and "下游子任务" in m[0]["reason"]

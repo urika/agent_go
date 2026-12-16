@@ -51,7 +51,7 @@ agent_go web --token <ADMIN> --viewer-token <VIEWER>
 | 生命周期 | `POST /api/tasks/run`、`/<id>/resume`、`/<id>/cancel`、`/clean-old`；`DELETE /api/tasks/<id>` |
 | Plan 确认 | `GET /api/tasks/<id>/pending-confirmation`；`POST /api/tasks/<id>/confirm` |
 | 验收测试（ADR-012） | `GET /api/tasks/<id>/acceptance`（只读）；人审回执随 `confirm` 提交 |
-| 看板 | `GET /api/kanban`、`/classification-stats`、`/cost-quality`；`POST /api/kanban/cards…`（建卡/移动/归档/派发/审批/降级建议/导入 spec/拆解） |
+| 看板 | `GET /api/kanban`、`/classification-stats`、`/cost-quality`、`/deps-graph`（依赖图数据，viewer 可读）；`POST /api/kanban/cards…`（建卡/移动/归档/派发/审批/降级建议/导入 spec/拆解） |
 | 配置中心 | `GET /api/config`、`/profiles`、`/health`；`PUT /api/config`（8 个白名单字段）；`POST /api/profile/{local,cloud,activate}` |
 | 知识与洞察 | `GET /api/knowledge`、`/catalog`、`/insights`、`/bench-*`、`/audit`、`/decisions`（全部只读） |
 | 实时刷新 | `GET /api/events?interval=5`（SSE，mtime 签名变化才推 `refresh`） |

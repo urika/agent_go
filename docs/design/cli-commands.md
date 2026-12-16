@@ -73,6 +73,7 @@ agent_go plan-diff <task-id> --v1 1 --v2 2
 # Execution replay (timeline visualization)
 agent_go replay <task-id>
 agent_go replay <task-id> --json
+# 输出末尾附「瓶颈分析」小节：关键路径（逐波取最长子任务，wave 升序）、总 wall、idle_ratio 与 top3 耗时子任务；--json 时以末行 bottlenecks 键输出；数据不足时 fail-open 返回空结构
 
 # Checkpoint management (worktree file snapshots)
 agent_go checkpoint list <task-id>
@@ -192,6 +193,44 @@ agent_go doctor [--json]                     # 环境自检（commands/doctor.py
                                              #   unavailable 不影响退出码）；effects 队列 pending（信息项，fail-open）；
                                              #   AGENT_GO_DIR 磁盘剩余 <2GB 告警（硬项语义，告警即失败）；硬项全过退出码 0，
                                              #   任一硬项失败退出码 1；--json 机器可读
+agent_go kanban-audit [--json] [--tasks-dir DIR]   # 看板审计（commands/kanban_audit.py）：逐卡核对
+                                             #   看板（~/.agent_go/kanban.json）与任务目录/交付分支一致性，
+                                             #   输出四类清单——orphans（repo/task 目录缺失）、mismatched
+                                             #   （status 不一致）、stale（delivery 分支缺失/meta 不可读）、
+                                             #   ok（一致）；只读信息项，退出码恒为 0；--json 机器可读，
+                                             #   --tasks-dir 覆盖默认任务根目录（~/.agent_go）
+agent_go cost-weekly [--tasks-dir DIR] [--weeks N] [--json] [--markdown]
+                                          # 任务成本周报（commands/cost_weekly.py）：扫
+                                          #   ~/.agent_go（或 --tasks-dir）下 task-*/metering.jsonl，
+                                          #   按 ISO 周聚合任务数/planner与worker调用/输入输出 tokens/
+                                          #   云与本地成本（actual_model 命中 local_model_cost 键=本地）；
+                                          #   ts 缺失行计入 unknown 周；默认 Markdown 周倒序表格，
+                                          #   --json 机器可读，--weeks N 只显示最近 N 周；全链 fail-open
+agent_go closure validate <task-id> [--json]   # 校验 ~/.agent_go/<task-id>/closure.json（commands/closure.py）
+agent_go closure scan [--json]                 # 遍历 AGENT_GO_DIR 下全部 task-* 目录，统计缺失/损坏/合法三态
+agent_go closure schema [--json]              # 输出 closure/v1 schema 描述（必填/可选字段与备注）
+                                             #   closure/v1 字段约定：goal（str）与 commits（list）必填，
+                                             #   side_effects／root_cause／unfinished 可选；坏 JSON、缺键、
+                                             #   非 dict 均走错误清单路径（state=corrupt/invalid，逐条列出），
+                                             #   不抛异常给用户；校验失败退出码 1，--json 输出机读结果
+agent_go review-ledger [--since YYYY-MM-DD] [--format json|md]   # 人审决策台账（commands/review_ledger.py）：只读扫描
+                                             #   AGENT_GO_DIR 各任务的 review 决策事件（events.jsonl，review.json 兜底），
+                                             #   聚合 approve/reject/changes-requested 计数、按决策人分布；
+                                             #   pending_tasks=有 delivery 分支但尚无 review 决策的任务数；
+                                             #   默认窄口径：仅统计任务目录 created 在最近 30 天内的任务；
+                                             #   --all 保留全量口径（不做 30 天过滤）；
+                                             #   avg_decision_minutes=决策事件平均间隔（分钟）；
+                                             #   --since 过滤该日期（UTC 零点）之前的决策事件，无时间戳的事件保留；
+                                             #   --format md 人类可读（默认）／json 机读；--since 日期非法退出码 1；
+                                             #   只读命令，不修改任何状态
+agent_go contracts export <events|exit-codes|pricing> [--json]   # 契约导出（commands/contracts.py）：
+                                             #   events → event_contracts.export_event_vocabulary；
+                                             #   exit-codes → exit_code_contracts.export_exit_codes；
+                                             #   pricing → pricing_contracts.export_pricing_snapshot；
+                                             #   默认落盘 eval_suite/contracts/ 下既有约定的 *.json 路径，
+                                             #   --json 将契约 JSON 打到 stdout（不落盘）
+# 注：事件契约导出（agent_go/event_contracts.py）也可不经 CLI 消费——skip-if-missing 守卫直接
+#   import 该模块消费；如需重新导出契约文件，可用 contracts export 或按其模块 docstring 内的命令执行。
 
 # ─── Orca 交互面整合（ADR-027，默认关；commands/orca.py）───
 agent_go orca project --task <task-id> [--dry-run] [--json]   # 按 stage 与计数重算该任务的 Orca 卡片字段

@@ -67,6 +67,17 @@ Cost/AD、false-success（shell 判定通过但人工 review 发现缺陷）、s
 
 **长程轴终判读**：orchestrate 层机制面全部实证（串行派发/准入门/停待人审/ISSUE-72 可观测缺口），但四卡均为紧凑任务（4-9min/卡），总跨度 ~25min 仍 <1h——**≥1h 连续跨度缺口保持开放**，留待「更多卡 × 更大卡」组合（或夜间批）补测；机制可用性不再是缺口。
 
+### T-B3 夜间批（12-16 23:00 定时批，automation-377e9248）
+
+| 卡 | 结果 | 独立核验 | 备注 |
+|---|---|---|---|
+| 台账 avg 决策间隔口径完善（首跑恒 0） | ✅ DELIVERY_READY | 31 passed | 配对/不配对两用例入测试 |
+| 活链加载器提取共享 helper | ✅ DELIVERY_READY | **85 passed**（T2/M1 守卫重构后仍全绿） | tests/_contract_loader.py 共享化 |
+| exit_gate --list 全量模式 | ⚠️ 交付到错误仓库 | 11 passed（agent_go 侧独立可跑） | **建卡错误（本轮四卡全指 agent_go，消费端卡应为沙箱仓）＝本侧失误非 worker；--list 已由本侧移植沙箱（沙箱 40→测试含移植全绿），agent_go 侧副本不入 main** |
+| 三契约导出整合 contracts 子命令组 | ✅ DELIVERY_READY | 10 passed | commands/contracts.py export 三目标分发 |
+
+**夜间批读数**：漂云审计 **83 请求 100% local、0 cloud**（models.json 路由钉在真实负载下生效，最大单请求 33K tokens）；总跨度 **22 分钟（23:01-23:23）**，仍 <1h——**系统稳定性与编排连续性已证，≥1h 缺口的性质收窄为纯任务设计问题**（紧凑卡在成熟管线下 5-8min/卡即完成；需真实需要数小时的交付内容才能测出长跨度）。并行会话 WIP 以 stash 收发管理，零损失。
+
 **B1 备注（本轮最有价值的失败样本链）**：①SIGTERM 实为编排侧自身 TaskStop 误伤（杀 driver 连带进程组）——但这正是试验要的崩溃入口；②recover 的 no_changes 判定在其时间戳上正确；③resume 真重跑了（非收割），但 Qwen4 重跑 28s 零工具调用零产出（形态⑦：本地模型 resume 语境异常）；④**pipeline 把全部 no_changes 零 commit 的任务标 DELIVERY_READY＝完成边界失守（形态⑥，假成功类）——已修：`pipeline.py` 完成边界兜底（执行过但零 commit→判 failed＋empty_delivery_no_commits，用户跳过豁免），回归测试 TestEmptyDeliveryGuard（skip 语义不变）**；⑤≥1h 长跨度未达成（塌缩使墙钟缩短），orchestrate 级长跑留作 B3 候选。
 
 ### T-C 跨仓（agent_go 提供 + 沙箱消费仓，契约面各不同）

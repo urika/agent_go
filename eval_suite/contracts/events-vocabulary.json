@@ -1,0 +1,73 @@
+{
+  "version": "1.0",
+  "events": [
+    {
+      "name": "plan",
+      "description": "任务计划生成（发射点 cli.cmd_run；data: steps, source(api/local/rule), iteration）"
+    },
+    {
+      "name": "decompose",
+      "description": "计划分解为子任务（发射点 cli.cmd_run；data: subtasks, waves）"
+    },
+    {
+      "name": "subtask_start",
+      "description": "子任务开始执行（发射点 executor.run_subtask；data: sub_id, title, difficulty, backend, model）"
+    },
+    {
+      "name": "agent_spawn",
+      "description": "spawn 前同步登记责任四元组（发射点 executor.run_subtask，ADR-017/ENT-2；data: sub_id, registry{initiator/domain/permission_ref/escalation_path}, backend, model, contract）"
+    },
+    {
+      "name": "model_attempt",
+      "description": "一次模型调用尝试（发射点 executor / run_repair 后；data: sub_id, attempt, backend, model, returncode, kill_reason, elapsed_sec）"
+    },
+    {
+      "name": "verify",
+      "description": "子任务验证结果（发射点 executor._verify_changes 后；data: sub_id, ok, failed_commands, rejected_commands, semantic_fail）"
+    },
+    {
+      "name": "commit",
+      "description": "子任务 tag 写入完成（发射点 executor tag 写入后；data: sub_id, tag, has_changes）"
+    },
+    {
+      "name": "retry",
+      "description": "修复重试（发射点 executor 修复重试；data: sub_id, attempt, max_retries, reason）"
+    },
+    {
+      "name": "subtask_end",
+      "description": "子任务结束（发射点 executor.run_subtask 末尾；data: sub_id, status, failure_class, retries）"
+    },
+    {
+      "name": "task_end",
+      "description": "任务完成（发射点 pipeline 完成；data: status_counts, total_subtasks）"
+    },
+    {
+      "name": "gate_raised",
+      "description": "人工门进入（发射点 orca_bridge，仅出站开关开启时写；ADR-027 D2；data: gate_kind, event, gate_seq, task_id, sub_id, done, total, deep_link）"
+    },
+    {
+      "name": "gate_cleared",
+      "description": "人工门解除（发射点 orca_bridge；ADR-027 D2；data 同 gate_raised）"
+    },
+    {
+      "name": "gate_timeout",
+      "description": "人工门超时（发射点 orca_bridge；ADR-027 D2；data 同 gate_raised）"
+    },
+    {
+      "name": "orca_projection",
+      "description": "投影到 Orca 卡片的结果（发射点 orca_bridge；ADR-027 D12；data: event, ok, latency_ms, error）"
+    },
+    {
+      "name": "orca_reference",
+      "description": "PR／issue 链接回投（发射点 orca_bridge；ADR-027 D1；data: url）"
+    },
+    {
+      "name": "orca_adopt",
+      "description": "失败子任务现场交给人接管（发射点 orca_inbound；ADR-027 D7；data: sub_id, worktree）"
+    },
+    {
+      "name": "orca_release",
+      "description": "解除在用标记（发射点 orca_inbound；ADR-027 D7；data: sub_id）"
+    }
+  ]
+}

@@ -82,6 +82,87 @@ def _compute_waves(subtasks: list[dict]) -> list[list[str]]:
     return waves
 
 
+def compute_bottlenecks(data: dict[str, Any]) -> dict[str, Any]:
+    """瓶颈分析（纯函数，fail-open）：关键路径（wave-serial 口径）+ top3 耗时子任务。
+
+    输入与 _build_timeline 同源的任务数据 dict；数据不足时返回空结构，不抛异常。
+    """
+    empty = {"critical_path": [], "total_wall_sec": 0.0, "idle_ratio": 0.0, "top3": []}
+    try:
+        subtasks = data.get("subtasks") or []
+        results_map = data.get("results_map") or {}
+        waves = data.get("waves") or []
+
+        if not subtasks and not results_map:
+            return empty
+
+        # id → wave 归属（无 wave 信息计 -1）
+        wave_of: dict[str, int] = {}
+        for wi, wave_ids in enumerate(waves):
+            for wid in wave_ids:
+                wave_of[wid] = wi
+
+        ids: list[str] = []
+        title_of: dict[str, str] = {}
+        for st in subtasks:
+            sid = st.get("id", "")
+            if sid and sid not in title_of:
+                ids.append(sid)
+                title_of[sid] = st.get("title", "")
+        for sid in results_map:
+            if sid not in title_of:
+                ids.append(sid)
+                title_of[sid] = _subtask_title(subtasks, sid) if subtasks else sid
+
+        items: list[dict[str, Any]] = []
+        for sid in ids:
+            r = results_map.get(sid) or {}
+            try:
+                dur = float(r.get("duration_sec", 0) or 0)
+            except (TypeError, ValueError):
+                dur = 0.0
+            items.append({
+                "id": sid,
+                "title": title_of.get(sid, ""),
+                "duration_sec": dur,
+                "wave": wave_of.get(sid, -1),
+            })
+
+        # 关键路径：逐波取该波 duration_sec 最大的子任务，按 wave 升序
+        critical_path: list[dict[str, Any]] = []
+        by_wave: dict[int, list[dict[str, Any]]] = {}
+        for it in items:
+            by_wave.setdefault(it["wave"], []).append(it)
+        for wi in sorted(by_wave):
+            top = max(by_wave[wi], key=lambda x: x["duration_sec"])
+            critical_path.append({
+                "id": top["id"],
+                "title": top["title"],
+                "duration_sec": top["duration_sec"],
+                "wave": top["wave"],
+            })
+
+        total_wall_sec = sum(seg["duration_sec"] for seg in critical_path)
+        total_dur = sum(x["duration_sec"] for x in items)
+        idle_ratio = 0.0
+        if total_wall_sec > 0:
+            idle_ratio = 1.0 - (total_dur / total_wall_sec)
+
+        top3 = [
+            {"id": it["id"], "title": it["title"], "duration_sec": it["duration_sec"]}
+            for it in sorted(items, key=lambda x: -x["duration_sec"])[:3]
+        ]
+
+        return {
+            "critical_path": critical_path,
+            "total_wall_sec": total_wall_sec,
+            "idle_ratio": idle_ratio,
+            "top3": top3,
+        }
+    except Exception:
+        return empty
+
+
 # ── Timeline builder ────────────────────────────────────────────
 
 def _build_timeline(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -436,6 +517,21 @@ def _render_ascii_timeline(data: dict[str, Any]) -> str:
     )
     lines.append(f"  Wave Topology:  {waves_summary}")
 
+    # 瓶颈分析（追加段，既有输出不变）
+    bn = compute_bottlenecks(data)
+    lines.append("")
+    lines.append("  ⏱ 瓶颈分析")
+    if bn["critical_path"]:
+        chain = "→".join(it["id"] for it in bn["critical_path"])
+        lines.append(f"    关键路径: {chain}  "
+                     f"(总 {_format_duration(bn['total_wall_sec'])}"
+                     f"  |  idle {bn['idle_ratio'] * 100:.0f}%)")
+        for it in bn["top3"]:
+            lines.append(f"      {it['id']:<12} {_format_duration(it['duration_sec']):>8}  "
+                         f"{it['title'][:30]}")
+    else:
+        lines.append("    无瓶颈数据")
+
     return "\n".join(lines)
 
 
@@ -447,9 +543,15 @@ def _render_json_timeline(data: dict[str, Any]) -> str:
         timeline = _build_timeline(data)
         data["_timeline"] = timeline
 
-    return "\n".join(
+    lines = [
         json.dumps(event, ensure_ascii=False, default=str) for event in timeline
-    )
+    ]
+    # 追加 bottlenecks 键（既有事件行逐字不变）
+    lines.append(json.dumps(
+        {"bottlenecks": compute_bottlenecks(data)},
+        ensure_ascii=False, default=str,
+    ))
+    return "\n".join(lines)
 
 
 # ── CLI entry point ─────────────────────────────────────────────

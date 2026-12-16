@@ -309,6 +309,12 @@ RESOURCES = [
                        "运行结果（验收命令、护栏①拦截恢复、advisory 语义评估）",
         "mimeType": "application/json",
     },
+    {
+        "uri": "agent_go://tasks/{task_id}/trajectory",
+        "name": "Trajectory",
+        "description": "只读执行轨迹：任务目录 trajectory/*.jsonl 原样聚合（按文件名排序，文件间分隔行注明来源）",
+        "mimeType": "text/plain",
+    },
 ]
 
 
@@ -1442,6 +1448,34 @@ class MCPServer:
                         "contents": [{"uri": uri, "mimeType": "application/json",
                                       "text": json.dumps(view, ensure_ascii=False)[:20000]}]}
 
+            if resource == "trajectory":
+                # 只读执行轨迹：trajectory/*.jsonl 原样聚合（fail-open：坏行跳过、目录缺失返回提示文本）
+                td = self._ensure_task_dir(task_id or "")
+                traj_dir = td / "trajectory"
+                jsonl_files = sorted(traj_dir.glob("*.jsonl")) if traj_dir.is_dir() else []
+                if not jsonl_files:
+                    text = f"无轨迹数据（{task_id} 的 trajectory/ 目录不存在或无 .jsonl 文件）"
+                else:
+                    parts: list[str] = []
+                    for jf in jsonl_files:
+                        parts.append(f"# --- trajectory/{jf.name} ---")
+                        try:
+                            content = jf.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            continue
+                        for line in content.split("\n"):
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                json.loads(line)  # 校验 JSON 合法性；坏行跳过不中断
+                            except json.JSONDecodeError:
+                                continue
+                            parts.append(line)
+                    text = "\n".join(parts)
+                return {"uri": uri, "mimeType": "text/plain",
+                        "contents": [{"uri": uri, "mimeType": "text/plain", "text": text[:20000]}]}
+
         except MCPError:
             raise
         except Exception as e:
@@ -1462,7 +1496,7 @@ class MCPServer:
         parts = path.split("/")
         task_id = parts[0]
         resource = "/".join(parts[1:]) if len(parts) > 1 else "summary"
-        if resource not in ("summary", "plan", "metering", "log/recent", "review", "acceptance"):
+        if resource not in ("summary", "plan", "metering", "log/recent", "review", "acceptance", "trajectory"):
             return None
         return (resource, task_id)
 

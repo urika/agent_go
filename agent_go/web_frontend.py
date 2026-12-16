@@ -1,8 +1,37 @@
 """Web 操作台单文件前端 SPA（内嵌 HTML，无外部资源依赖）。
 
-拆分自 web_server.py（ISSUE-55）：纯静态模板字符串，不 import 任何 agent_go 模块，
-供 web_handler.WebHandler 的 `/` / `/index.html` 路由原样返回。
+拆分自 web_server.py（ISSUE-55）：纯静态模板字符串，供 web_handler.WebHandler
+的 `/` / `/index.html` 路由原样返回。另提供只读依赖图视图（ISSUE-72 拆分切面）：
+``render_deps_graph_page()`` 组合 model/render/style 三个切面模块，内联样式输出
+完整 HTML 页面；看板页头部提供 `/deps-graph` 入口链接。
 """
+
+from agent_go.web_frontend_deps_model import normalize_deps_graph
+from agent_go.web_frontend_deps_render import render_deps_graph
+from agent_go.web_frontend_deps_style import DEPS_GRAPH_CSS
+
+
+def render_deps_graph_page(raw=None):
+    """只读依赖图视图：raw 数据 → normalize → render → 完整 HTML 页面。
+
+    参数:
+        raw: /api/kanban/deps-graph 形状的原始 dict（nodes/levels/edges）；
+             None 或非法输入时渲染空图占位页。
+    返回:
+        内联 DEPS_GRAPH_CSS 的完整 HTML 字符串（无 JS，供路由直接返回）。
+    """
+    normalized = normalize_deps_graph(raw)
+    body = render_deps_graph(normalized["levels"])
+    return (
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<title>依赖图 - agent_go</title>\n"
+        "<style>" + DEPS_GRAPH_CSS + "</style>\n</head>\n<body>\n"
+        "<header style=\"padding:12px 20px;\"><a href=\"/\">&larr; 返回看板</a>"
+        "<span style=\"margin-left:12px;\">🕸 依赖图（只读）</span></header>\n"
+        "<div class=\"container\">" + body + "</div>\n</body>\n</html>\n"
+    )
 
 # ═══════════════════════════════════════════════════════════════
 # 单文件前端 SPA（内嵌 HTML，无外部资源依赖）
@@ -201,6 +230,26 @@ _SPA_HTML = """<!DOCTYPE html>
   .ts-sub-row:hover td { background:rgba(88,166,255,0.06); }
   .ts-sel td { background:rgba(88,166,255,0.12); }
   .ts-group td { color:var(--dim); font-size:12px; background:#0b0d11; }
+  /* 任务对比视图（sub-1）：对比栏 + 双卡片 + 子任务状态点阵 */
+  .compare-bar { display:flex; gap:10px; align-items:center; margin:10px 0;
+                 padding:8px 12px; background:var(--panel);
+                 border:1px solid var(--blue); border-radius:8px; }
+  .compare-bar .cmp-hint { color:var(--dim); font-size:12px; }
+  .compare-check { cursor:pointer; }
+  .compare-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px;
+                  margin:12px 0; }
+  .compare-card { background:var(--panel); border:1px solid var(--border);
+                  border-radius:8px; padding:14px 16px; }
+  .compare-card h3 { margin:0 0 10px; font-size:15px; }
+  .compare-card .cmp-field { font-size:13px; line-height:1.9; color:var(--dim); }
+  .compare-card .cmp-field b { color:var(--text); font-weight:500; }
+  .cmp-diff { color:var(--yellow); margin-left:4px; }
+  .cmp-dots { margin-top:8px; display:flex; gap:4px; flex-wrap:wrap; }
+  .cmp-dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
+  .cmp-dot.dot-green { background:#3fb950; }
+  .cmp-dot.dot-red { background:#f85149; }
+  .cmp-dot.dot-yellow { background:#d29922; }
+  .cmp-dot.dot-gray { background:#6e7681; }
 </style>
 </head>
 <body>
@@ -208,6 +257,7 @@ _SPA_HTML = """<!DOCTYPE html>
   <h1>🌐 agent_go 观察平台</h1>
   <nav class="nav-tabs">
     <button class="nav-tab" data-view="kanban">🗂 看板</button>
+    <a class="nav-tab" href="/deps-graph" style="text-decoration:none">🕸 依赖图</a>
     <button class="nav-tab active" data-view="tasks">📋 任务</button>
     <button class="nav-tab" data-view="troubleshoot">🔧 排障</button>
     <button class="nav-tab" data-view="bench">🧪 Bench</button>
@@ -229,6 +279,12 @@ _SPA_HTML = """<!DOCTYPE html>
     <span id="statusFilters"></span>
     <button class="filter-btn" id="refreshBtn">🔄 刷新</button>
   </div>
+  <div id="compareBar" class="compare-bar" style="display:none">
+    <span id="compareCount" class="cmp-hint"></span>
+    <button class="btn primary" id="compareBtn">⚖️ 对比</button>
+    <button class="btn" id="compareExit" style="display:none">↩ 返回列表</button>
+    <span class="cmp-hint">勾选 1-2 个任务后可对比；超过 2 个只取最先勾选的两个</span>
+  </div>
   <div id="mainView">
     <div class="loading">加载中…</div>
   </div>
@@ -246,6 +302,9 @@ const STATUS_COLORS = {
 };
 let tasks = [];
 let statusFilter = 'all';
+// 任务对比视图状态（sub-1）：compareSelected 按勾选顺序存任务 id
+let compareSelected = [];
+let compareMode = false;
 let sse = null;
 
 function esc(s) {
@@ -387,6 +446,7 @@ function renderStatusFilters() {
 }
 
 function filteredTasks() {
+  if (compareMode) return [];  // 对比视图下隐藏列表（compareView 接管渲染）
   const q = document.getElementById('searchInput').value.trim().toLowerCase();
   return tasks.filter(t => {
     if (statusFilter === 'pending-confirm') return !!t.pending_confirmation;
@@ -426,6 +486,8 @@ function renderTasks() {
   const rows = list.map(t => {
     const statusCls = STATUS_COLORS[t.status] || 'st-pending';
     return '<tr class="task-row" data-id="'+esc(t.id)+'">'+
+      '<td class="cmp-cell"><input type="checkbox" class="compare-check" data-id="'+esc(t.id)+'"'+
+        (compareSelected.includes(t.id) ? ' checked' : '')+'></td>'+
       '<td><span class="'+statusCls+'">'+statusIcon(t.status)+' '+esc(t.status)+'</span>'+
       (t.pending_confirmation ? ' <span title="等待计划确认" style="color:var(--yellow)">🔔</span>' : '')+'</td>'+
       '<td>'+esc(t.id)+'</td>'+
@@ -437,12 +499,13 @@ function renderTasks() {
       '</tr>';
   }).join('');
   document.getElementById('mainView').innerHTML = runForm +
-    '<table><thead><tr><th>状态</th><th>任务 ID</th><th>描述</th>'+
+    '<table><thead><tr><th>对比</th><th>状态</th><th>任务 ID</th><th>描述</th>'+
     '<th>子任务</th><th>完成/失败</th><th>成本</th><th>耗时</th></tr></thead>'+
     '<tbody>'+rows+'</tbody></table>';
   document.querySelectorAll('.task-row').forEach(row => {
     row.addEventListener('click', () => toggleTask(row.dataset.id, row));
   });
+  bindCompareChecks();
   bindRunForm();
 }
 
@@ -505,7 +568,7 @@ async function toggleTask(id, row) {
   tr.className = 'task-detail open';
   tr.dataset.id = id;
   const td = document.createElement('td');
-  td.colSpan = 7;
+  td.colSpan = 8;
   td.innerHTML = '<div class="detail-box"><div class="loading">加载任务详情…</div></div>';
   tr.appendChild(td);
   row.after(tr);
@@ -2159,6 +2222,8 @@ let currentView = 'tasks';
 
 function switchView(name) {
   currentView = name;
+  // 离开任务/归档视图时退出对比模式，避免 compareBar 残留
+  if (name !== 'tasks' && name !== 'archive') exitCompare();
   document.querySelectorAll('.nav-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.view === name);
   });
@@ -2746,7 +2811,140 @@ function connectSSE() {
   };
 }
 
+// ── 任务对比视图（sub-1）──────────────────────────────────────
+// 数据源复用既有路径：列表行来自 /api/tasks（tasks 数组），详情走 /api/tasks/<id>（api()）
+
+function clampCompareSelection() {
+  // 超选限制：最多保留最先勾选的两个，多出的取消勾选并 console.warn
+  if (compareSelected.length > 2) {
+    const dropped = compareSelected.slice(2);
+    compareSelected = compareSelected.slice(0, 2);
+    console.warn('对比最多选 2 个任务，已忽略后勾选的: '+dropped.join(', '));
+    document.querySelectorAll('.compare-check').forEach(cb => {
+      if (dropped.includes(cb.dataset.id)) cb.checked = false;
+    });
+  }
+}
+
+function bindCompareChecks() {
+  // 再次点击复选框取消选中（change 事件天然支持 toggle）
+  document.querySelectorAll('.compare-check').forEach(cb => {
+    cb.addEventListener('click', ev => ev.stopPropagation());  // 不触发行展开
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.id;
+      if (cb.checked) {
+        if (!compareSelected.includes(id)) compareSelected.push(id);
+      } else {
+        compareSelected = compareSelected.filter(x => x !== id);
+      }
+      clampCompareSelection();
+      updateCompareBar();
+    });
+  });
+  updateCompareBar();
+}
+
+function updateCompareBar() {
+  const bar = document.getElementById('compareBar');
+  const cnt = document.getElementById('compareCount');
+  if (!bar) return;
+  if (compareMode) {
+    bar.style.display = 'flex';
+    cnt.textContent = '对比视图（已选 '+compareSelected.length+' 个）';
+    document.getElementById('compareBtn').style.display = 'none';
+    document.getElementById('compareExit').style.display = '';
+    return;
+  }
+  // 选中恰好 1-2 个时浮出对比栏与「对比」按钮
+  if (compareSelected.length >= 1 && compareSelected.length <= 2) {
+    bar.style.display = 'flex';
+    cnt.textContent = '已选 '+compareSelected.length+' 个任务';
+    document.getElementById('compareBtn').style.display = '';
+    document.getElementById('compareExit').style.display = 'none';
+  } else {
+    bar.style.display = 'none';
+  }
+}
+
+// 子任务状态点阵：completed=绿 failed=红 blocked=黄 其他=灰
+function cmpDotColor(st) {
+  if (st === 'completed') return 'green';
+  if (st === 'failed') return 'red';
+  if (st === 'blocked') return 'yellow';
+  return 'gray';
+}
+
+// 字段差异标记：两卡该字段不同时加 ⚠
+function cmpField(label, val, diff) {
+  return '<div class="cmp-field">'+label+': <b>'+val+'</b>'+
+    (diff ? '<span class="cmp-diff" title="两卡该字段不同">⚠</span>' : '')+'</div>';
+}
+
+function cmpDotsHtml(d) {
+  return '<div class="cmp-field">子任务状态点阵:</div>'+
+    '<div class="cmp-dots">'+(d.subtasks||[]).map(s =>
+      '<span class="cmp-dot dot-'+cmpDotColor(s.status)+'" title="'+
+      esc(s.id)+' '+esc(s.status)+'"></span>').join('')+'</div>';
+}
+
+// 单卡片（选中 1 个时的降级展示）
+function renderCompareCard(d) {
+  return '<div class="compare-card" data-id="'+esc(d.id)+'">'+
+    '<h3>'+esc(d.task || d.id)+'</h3>'+
+    cmpField('任务 ID', esc(d.id), false)+
+    cmpField('状态', esc(d.status||''), false)+
+    cmpField('子任务数', (d.subtasks||[]).length, false)+
+    cmpField('total_cost_usd', fmtCost(d.cost_usd), false)+
+    cmpField('elapsed_sec', fmtDur(d.total_elapsed_sec), false)+
+    cmpDotsHtml(d)+'</div>';
+}
+
+// 双卡并列渲染：字段不同处加 ⚠ 差异标记
+function renderComparePair(a, b) {
+  const fields = [
+    ['任务标题', a.task || a.id, b.task || b.id, v => esc(String(v))],
+    ['状态', a.status||'', b.status||'', v => esc(String(v))],
+    ['子任务数', (a.subtasks||[]).length, (b.subtasks||[]).length, v => v],
+    ['total_cost_usd', a.cost_usd, b.cost_usd, v => fmtCost(v)],
+    ['elapsed_sec', a.total_elapsed_sec, b.total_elapsed_sec, v => fmtDur(v)],
+  ];
+  return '<div class="compare-grid">'+[a, b].map(d =>
+    '<div class="compare-card" data-id="'+esc(d.id)+'">'+
+    '<h3>'+esc(d.task || d.id)+'</h3>'+
+    fields.map(f => cmpField(f[0], f[3](f[1]), f[1] !== f[2])).join('')+
+    cmpDotsHtml(d)+'</div>').join('')+'</div>';
+}
+
+async function enterCompareView() {
+  if (!compareSelected.length) return;
+  compareMode = true;
+  const main = document.getElementById('mainView');
+  main.innerHTML = '<div class="loading">加载对比数据…</div>';
+  updateCompareBar();
+  try {
+    // 详情复用既有 /api/tasks/<id> 路径（与 fetchTaskDetail 同源）
+    const details = await Promise.all(compareSelected.map(id =>
+      api('/api/tasks/'+encodeURIComponent(id))));
+    main.innerHTML = details.length === 2
+      ? renderComparePair(details[0], details[1])
+      : '<div class="compare-grid">'+details.map(renderCompareCard).join('')+'</div>';
+  } catch (e) {
+    main.innerHTML = '<div class="err">对比加载失败: '+esc(e.message)+'</div>';
+  }
+}
+
+function exitCompare() {
+  if (!compareMode && !compareSelected.length) { updateCompareBar(); return; }
+  compareMode = false;
+  compareSelected = [];
+  updateCompareBar();
+  if (currentView === 'tasks' || currentView === 'archive') renderTasks();
+}
+
+document.getElementById('compareBtn').onclick = enterCompareView;
+document.getElementById('compareExit').onclick = exitCompare;
 document.getElementById('refreshBtn').onclick = () => switchView(currentView);
+
 document.getElementById('searchInput').addEventListener('input', renderTasks);
 document.querySelectorAll('.nav-tab').forEach(tab => {
   tab.addEventListener('click', () => switchView(tab.dataset.view));

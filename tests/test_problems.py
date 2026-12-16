@@ -3,8 +3,12 @@
 from datetime import datetime, timedelta
 
 from agent_go.problems import (
+    PROBLEM_STATES,
+    TRANSITIONS,
     Problem,
     aggregate,
+    apply_transition,
+    is_transition_allowed,
     load,
     make_problem_id,
     mark_analyzed,
@@ -142,3 +146,108 @@ class TestPersistence:
         assert make_problem_id("shell_fail") == make_problem_id("shell_fail")
         assert make_problem_id("shell_fail") != make_problem_id("diverge")
         assert len(make_problem_id("x")) == len("p-") + 12
+
+
+class TestTransitionTable:
+    """显式转移表（TRANSITIONS）：全表遍历 + apply_transition 端到端。"""
+
+    def test_table_covers_all_states_and_targets(self):
+        """全表遍历：表内状态 ⊆ PROBLEM_STATES，目标态也 ⊆ PROBLEM_STATES。"""
+        for src, targets in TRANSITIONS.items():
+            assert src in PROBLEM_STATES
+            for dst in targets:
+                assert dst in PROBLEM_STATES
+
+    def test_every_legal_transition_reachable(self):
+        """全表遍历：每个合法迁移经 apply_transition 可达（状态 + 副作用字段）。"""
+        expected_fields = {
+            "analyzed": ("root_cause", "root_cause_category"),
+            "resolved": ("resolved_by", "resolution_summary"),
+            "opened": (),
+        }
+        for src, targets in TRANSITIONS.items():
+            for dst in targets:
+                p = Problem(id="p-t", failure_pattern="x", status=src,
+                            root_cause="旧根因", root_cause_category="unknown",
+                            resolved_by="old", resolution_summary="旧解法")
+                out = apply_transition(p, dst, root_cause="新根因",
+                                       root_cause_category="verification_insufficient",
+                                       resolved_by="commit-x", resolution_summary="新解法")
+                assert out is p
+                assert p.status == dst
+                for fname in expected_fields[dst]:
+                    assert getattr(p, fname) != "" if src == "opened" else True
+
+    def test_every_illegal_transition_rejected(self):
+        """全表遍历：每个非法迁移被拒，record 原样不动。"""
+        for src in PROBLEM_STATES:
+            for dst in PROBLEM_STATES:
+                legal = dst in TRANSITIONS.get(src, ())
+                p = Problem(id="p-t", failure_pattern="x", status=src,
+                            root_cause="保留", resolved_by="保留", resolution_summary="保留")
+                out = apply_transition(p, dst, root_cause="新", resolved_by="新",
+                                       resolution_summary="新", root_cause_category="new")
+                if legal:
+                    assert out is p and p.status == dst
+                else:
+                    assert out is None
+                    assert p.status == src
+                    assert p.root_cause == "保留"
+                    assert p.resolved_by == "保留"
+                    assert p.resolution_summary == "保留"
+                    assert p.root_cause_category == "unknown"
+
+    def test_is_transition_allowed_pure_function(self):
+        assert is_transition_allowed("opened", "analyzed") is True
+        assert is_transition_allowed("opened", "resolved") is True
+        assert is_transition_allowed("analyzed", "resolved") is True
+        assert is_transition_allowed("resolved", "opened") is True  # 复发重开
+        assert is_transition_allowed("opened", "opened") is False
+        assert is_transition_allowed("analyzed", "opened") is False
+        assert is_transition_allowed("resolved", "analyzed") is False
+        assert is_transition_allowed("resolved", "resolved") is False
+        assert is_transition_allowed("unknown", "opened") is False  # 表外状态一律拒绝
+
+    def test_apply_transition_end_to_end_lifecycle(self, tmp_path):
+        """端到端：opened → analyzed → resolved → 复发重开 opened。"""
+        p = Problem(id="p-e2e", failure_pattern="shell_fail")
+        assert p.status == "opened"
+        apply_transition(p, "analyzed", root_cause="未继承 venv")
+        assert p.status == "analyzed" and p.root_cause == "未继承 venv"
+        apply_transition(p, "resolved", resolved_by="commit-x",
+                         resolution_summary="TASK.md 注明 source venv")
+        assert p.status == "resolved"
+        assert p.resolved_by == "commit-x"
+        assert p.resolution_summary == "TASK.md 注明 source venv"
+        # 复发重开：无副作用字段，葬礼记录保留为历史证据
+        apply_transition(p, "opened")
+        assert p.status == "opened"
+        assert p.resolution_summary == "TASK.md 注明 source venv"
+        assert p.resolved_by == "commit-x"
+
+    def test_apply_transition_truncation_matches_mark_semantics(self):
+        """副作用截断口径与 mark_analyzed/mark_resolved 逐字一致（500/200/500）。"""
+        p = Problem(id="p-t2", failure_pattern="x")
+        apply_transition(p, "analyzed", root_cause="r" * 600,
+                         root_cause_category="c" * 30)
+        assert len(p.root_cause) == 500
+        p2 = Problem(id="p-t3", failure_pattern="x")
+        apply_transition(p2, "resolved", resolved_by="b" * 300,
+                         resolution_summary="s" * 600)
+        assert len(p2.resolved_by) == 200
+        assert len(p2.resolution_summary) == 500
+
+    def test_public_api_uses_table(self, tmp_path):
+        """公开入口经表驱动后行为不变：mark_analyzed/mark_resolved 正常迁移。"""
+        path = _p(tmp_path)
+        record(path, failure_pattern="shell_fail", task_id="t1")
+        p = mark_analyzed(path, make_problem_id("shell_fail"),
+                          root_cause="根因", root_cause_category="env")
+        assert p.status == "analyzed"
+        p = mark_resolved(path, make_problem_id("shell_fail"),
+                          resolved_by="c1", resolution_summary="s")
+        assert p.status == "resolved"
+        # resolved 再 mark_analyzed（表外迁移）→ 拒绝，状态不变
+        assert mark_analyzed(path, make_problem_id("shell_fail"),
+                             root_cause="r") is None
+        assert load(path)[0].status == "resolved"

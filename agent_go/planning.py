@@ -664,6 +664,11 @@ def validate_plan_quality(
             norm = vf[2:] if vf.startswith("./") else vf
             if norm in own_scope:
                 continue
+            # 文件已在仓库中存在（增补类任务的常见形态）→ 执行时必然可跑，
+            # 计划内归属不构成「执行时不存在」的失败风险，不告警
+            # （T-C2 消费侧 r3 实机：enhance 既有测试文件被误判为下游产物）。
+            if repo is not None and (Path(repo) / norm).is_file():
+                continue
             owners = _all_owners.get(norm, [])
             # 验证了其他 step 专属文件（且本 step 未声明该文件）→ 依赖缺失；
             # 但 depends_on 上游（直接或传递）拥有该文件时是合法依赖，不告警（ISSUE-64

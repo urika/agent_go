@@ -1,7 +1,7 @@
 # 配置 Schema 参考文档
 
 > 状态：As-Built（对应 `config.py` `DEFAULT_CONFIG`）
-> 更新日期：2026-11-15（新增 21c `asset_supply` 段；前次 2026-10-31 新增 21a `instance_history` 段）
+> 更新日期：2026-11-15（新增 21d `asset_supply` 段；前次 2026-10-31 新增 21a `instance_history` 段）
 > 关联：[spec.md](../spec.md) config.py 接口签名、[ADR-005](adr/ADR-005-cost-control-layers.md) 成本控制层、[timeout-kill-strategy-2026-08-06.md](timeout-kill-strategy-2026-08-06.md) L1/L2/L3
 
 本文档列出 `~/.agent_go/config.json` 的全部顶层配置块、字段、默认值、类型和语义。配置文件不存在时自动创建，与 `DEFAULT_CONFIG` 浅合并（用户配置覆盖默认值）。
@@ -41,7 +41,10 @@ API key 解析优先级：环境变量 `AGENT_GO_API_KEY` > `config.json` `plan_
 | 20 | `mcp_servers` | — | 外部 MCP server 配置 |
 | 20a | `mcp_client` | `tool_mode: "proxy"` | MCP 消费层工具注入模式（T08 代理工具模式） |
 | 21 | `knowledge` | `enabled: false` | C4 KnowledgeStore A/B 臂 + 葬礼回写质量 |
+| 21a | `instance_history` | `enabled: false` | 实例历史卡（ADR-022/I-4）：同实例跨批评测档案注入 TASK.md |
+| 21b | `effects` | `enabled: false` | 持久副作用队列（ADR-023）：通知等外部动作先落盘、崩溃后补投 |
 | 21c | `orca` | `enabled: false` | Orca 交互面整合（ADR-027）：出站投影／入站开关／Orca 来源的停靠上限 |
+| 21d | `asset_supply` | `enabled: false` | 跨仓资产供给参考（ADR-024/I-7）：swe-eval 三件套投影读取消费，供给参考段注入 TASK.md |
 
 ---
 
@@ -547,7 +550,9 @@ C4 KnowledgeStore：修复重试时向 repair prompt 注入跨任务历史经验
 | `db_path` | str | `""` | 空＝`~/.agent_go/effects.sqlite3`；可指到独立盘（绝对路径） |
 
 运维：`agent_go effects list`（待执行）、`agent_go effects drain [--limit N]`（立即补投）、
-`agent_go effects dead`（已放弃记录）。详见 [ADR-023](adr/ADR-023-effects-observe-stage.md)。
+`agent_go effects dead`（已放弃记录）、`agent_go effects retry <id>...`（人工救济：重放 dead 行，
+仅对 dead=1 的行生效——generation+1、attempts 归零、due=now 重新给满退避预算；非 dead 行计入 rejected）。
+详见 [ADR-023](adr/ADR-023-effects-observe-stage.md)。
 
 > 触发器放权档位 `accept_mode` 属于 `~/.agent_go/triggers.json`（不是 `config.json`）：
 > `auto`（默认）/`observe`（只写 `triggers_decisions.jsonl`，不建卡）/`off`；非法值 fail-safe 落 `observe`。
@@ -625,7 +630,7 @@ swe 会话空闲不到 15 分钟、引擎日志近 10 分钟有请求、swe-eval
 
 ---
 
-## 21c. `asset_supply`（跨仓资产供给参考，ADR-024 / I-7，默认关）
+## 21d. `asset_supply`（跨仓资产供给参考，ADR-024 / I-7，默认关）
 
 swe-eval 按 D9 hub 文件路径约定产出三件套投影：`results/quality/wiki-export/wiki-cards.jsonl`（知识卡投影，出口三检后）、`results/quality/typology.json`（`typology/v1`）、`meta/patterns/registry.yaml`（`pattern-registry/v1`）。`enabled=true` 时 executor 在 TASK.md「实例历史卡」后注入「## 供给参考」段：实例分型提示＋`status==validated` 过程模式＋`approved ∧ 非 stale ∧ facet 匹配`的知识卡指针（**卡正文不跨仓**）。facet 由 Spec 顶部元数据 `supply_facets: 安全, owasp-agentic-2026` 声明（未声明 = 不做 facet 过滤）。全链 fail-open（未启用/路径缺失/坏行/PyYAML 缺失 → 对应段省略，绝不阻断任务）；`enabled=false`（默认）时零 IO 零注入。详见 [ADR-024](adr/ADR-024-跨仓资产供给-asset-supply-消费.md)。
 

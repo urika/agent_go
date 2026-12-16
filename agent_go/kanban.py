@@ -274,6 +274,16 @@ def _append_history(card: dict, action: str, **extra: str) -> None:
     card.setdefault("history", []).append(entry)
 
 
+def append_history(card_id: str, action: str, **extra: str) -> dict:
+    """公开薄包装：按 card_id 追加一条 history 并落盘（卡片不存在抛 KanbanError）。"""
+    with _lock, _interprocess_lock():
+        board = load_board()
+        card = _require_card(board, card_id)
+        _append_history(card, action, **extra)
+        _save_board(board)
+    return card
+
+
 # ── 依赖图（ADR-026 §3.1.1）──────────────────────────────────
 
 

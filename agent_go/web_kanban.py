@@ -670,3 +670,76 @@ class WebKanbanMixin:
         except Exception as e:
             _logging.getLogger(__name__).exception("suggest_degrade failed")
             self._reply_json(500, {"error": f"降级建议生成失败: {e}"})
+
+
+# ── 依赖图视图（build_deps_graph，供前端图渲染；纯读，不改任何卡片）──
+
+
+def build_deps_graph(stage: Optional[str] = None) -> dict:
+    """看板依赖图：{nodes, edges, levels, cycles, generated_at}。
+
+    - 取指定 stage（None=全板）的非归档卡；
+    - 节点：{id, title, stage, spec_status, task_ids（数量）}；
+    - 边：depends_on 非空 → {from: card_id, to: dep_id}（语义 from 依赖 to）；
+      指向图外卡片的悬空依赖不进图；
+    - level：无依赖=0，有依赖=max(dep level)+1；环成员=-1；
+    - 环检测自实现 Kahn 算法（入度 0 反复剥离，剩余入度>0 节点恰为环成员），
+      不引入新依赖（graphlib 在 py3.9 可用，此处未使用）。
+    """
+    board = kanban.load_board()
+    cards = []
+    for card in board.get("cards", []):
+        if not isinstance(card, dict) or card.get("archived"):
+            continue
+        if stage is not None and card.get("stage") != stage:
+            continue
+        if card.get("id"):
+            cards.append(card)
+    ids = {str(c["id"]) for c in cards}
+    nodes = [
+        {
+            "id": str(c["id"]),
+            "title": c.get("title", ""),
+            "stage": c.get("stage", ""),
+            "spec_status": c.get("spec_status", ""),
+            "task_ids": len(c.get("task_ids") or []),
+        }
+        for c in cards
+    ]
+    deps: dict[str, list[str]] = {}
+    edges: list[dict] = []
+    for c in cards:
+        cid = str(c["id"])
+        kept = [d for d in kanban._normalize_depends_on(c.get("depends_on")) if d in ids]
+        deps[cid] = kept
+        for d in kept:
+            edges.append({"from": cid, "to": d})
+    # Kahn 拓扑剥离：边方向 dep → card（dep 必须先完成）；入度=依赖数；
+    # 剥离时把 level 沿反向边传播为 max(dep level)+1。
+    rev: dict[str, list[str]] = {c2: [] for c2 in ids}
+    indeg = {c2: len(v2) for c2, v2 in deps.items()}
+    for card, ds in deps.items():
+        for d in ds:
+            rev[d].append(card)
+    levels: dict[str, int] = {}
+    queue = sorted(seed for seed in ids if indeg[seed] == 0)
+    for seed in queue:
+        levels[seed] = 0
+    while queue:
+        u = queue.pop()
+        for v in rev[u]:
+            if levels[u] + 1 > levels.get(v, -1):
+                levels[v] = levels[u] + 1
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                queue.append(v)
+    cycle_members = sorted(cid for cid in ids if cid not in levels)
+    for cid in cycle_members:
+        levels[cid] = -1
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "levels": levels,
+        "cycles": {"cycle_members": cycle_members},
+        "generated_at": _now_iso_str(),
+    }

@@ -41,9 +41,26 @@ from typing import Any, Optional
 
 PROBLEM_STATES = ("opened", "analyzed", "resolved")
 
+# 显式状态转移表（B4 三态状态机 + 复发重开）——与既有分支行为一一对应：
+#   opened → analyzed   （mark_analyzed：根因归属）
+#   opened → resolved   （mark_resolved：H3 葬礼；record_resolution 新建即 resolved）
+#   analyzed → resolved （mark_resolved：分析后修复）
+#   resolved → opened   （record 复发重开：上次修复未生效）
+# dormant 是派生状态（is_dormant），不参与 status 转移，故不在表内。
+TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "opened": ("analyzed", "resolved"),
+    "analyzed": ("resolved",),
+    "resolved": ("opened",),  # 复发重开（B4 状态机）
+}
+
 DEFAULT_STALE_AFTER_DAYS = 90  # H3 半衰期默认值
 
 PROBLEMS_FILENAME = "problems.jsonl"
+
+
+def is_transition_allowed(from_state: str, to_state: str) -> bool:
+    """纯函数：from_state → to_state 是否为 TRANSITIONS 表中的合法迁移。"""
+    return to_state in TRANSITIONS.get(from_state, ())
 
 
 def _now_iso() -> str:
@@ -140,6 +157,33 @@ def is_expired(record: Problem, now: Optional[datetime] = None) -> bool:
         return False
 
 
+def apply_transition(record: Problem, to: str, **ctx: Any) -> Optional[Problem]:
+    """按 TRANSITIONS 表执行状态迁移（就地修改 record）。
+
+    合法迁移 → 应用副作用字段并返回 record；非法迁移 → 拒绝，
+    record 原样不动，返回 None。副作用口径与既有 mark_analyzed/
+    mark_resolved 分支逐字一致：
+      to=analyzed：root_cause[:500] / root_cause_category（ctx 缺省 "unknown"）
+      to=resolved：resolved_by[:200] / resolution_summary[:500] /
+                   root_cause 非空时覆盖 [:500]
+      to=opened（复发重开）：无副作用字段（resolution_summary/resolved_by
+                   保留为历史证据）
+    """
+    if not is_transition_allowed(record.status, to):
+        return None
+    if to == "analyzed":
+        record.root_cause = ctx.get("root_cause", "")[:500]
+        record.root_cause_category = ctx.get("root_cause_category", "unknown")
+    elif to == "resolved":
+        record.resolved_by = ctx.get("resolved_by", "")[:200]
+        record.resolution_summary = ctx.get("resolution_summary", "")[:500]
+        rc = ctx.get("root_cause", "")
+        if rc:
+            record.root_cause = rc[:500]
+    record.status = to
+    return record
+
+
 # ═══════════════════════════════════════════════════════════════
 # 持久化（JSONL 追加/重写，失败不抛异常）
 # ═══════════════════════════════════════════════════════════════
@@ -225,8 +269,8 @@ def record(
             p.last_seen_at = _now_iso()
             if p.task_id and task_id and p.task_id != task_id:
                 p.summary = (p.summary + f"；又见于 {task_id}")[:300] if p.summary else f"又见于 {task_id}"
-            if p.status == "resolved":
-                p.status = "opened"  # 复发重开（B4 状态机）
+            if is_transition_allowed(p.status, "opened"):
+                p.status = "opened"  # 复发重开（B4 状态机，查 TRANSITIONS 表）
             if owner is not None:
                 p.owner = owner
             if expires_at is not None:
@@ -264,9 +308,9 @@ def mark_analyzed(
     problems = load(path)
     for p in problems:
         if p.id == problem_id:
-            p.status = "analyzed"
-            p.root_cause = root_cause[:500]
-            p.root_cause_category = root_cause_category
+            if apply_transition(p, "analyzed", root_cause=root_cause,
+                                root_cause_category=root_cause_category) is None:
+                return None  # 非法迁移（TRANSITIONS 表外）→ 拒绝
             _save(path, problems)
             return p
     return None
@@ -285,11 +329,10 @@ def mark_resolved(
     problems = load(path)
     for p in problems:
         if p.id == problem_id:
-            p.status = "resolved"
-            p.resolved_by = resolved_by[:200]
-            p.resolution_summary = resolution_summary[:500]
-            if root_cause:
-                p.root_cause = root_cause[:500]
+            if apply_transition(p, "resolved", resolved_by=resolved_by,
+                                resolution_summary=resolution_summary,
+                                root_cause=root_cause) is None:
+                return None  # 非法迁移（TRANSITIONS 表外）→ 拒绝
             _save(path, problems)
             return p
     return None

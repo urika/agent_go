@@ -66,7 +66,7 @@ from .web_data import (
     api_worktrees,
 )
 from .web_frontend import _SPA_HTML
-from .web_kanban import api_kanban
+from .web_kanban import api_kanban, build_deps_graph
 from .web_ops import WebOpsMixin
 
 logger = logging.getLogger(__name__)
@@ -382,6 +382,15 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
                 else:
                     self._reply_json(200, data)
                 return
+            # ── ADR-025 交付证据只读投影（锚定任务；viewer 可读）──
+            if len(parts) == 4 and parts[1] == "tasks" and parts[3] == "delivery-evidence":
+                from .web_ops import api_delivery_evidence
+                data, err = api_delivery_evidence(parts[2])
+                if err is not None:
+                    self._reply_json(404, {"error": err})
+                else:
+                    self._reply_json(200, data)
+                return
             # ── Bench 页配套（交付 diff / 产物文本；404 仅当 task 不存在）──
             if len(parts) == 4 and parts[1] == "tasks" and parts[3] == "delivery-diff":
                 data = api_delivery_diff(parts[2])
@@ -487,6 +496,12 @@ class WebHandler(WebOpsMixin, BaseHTTPRequestHandler):
                 return
             if len(parts) == 3 and parts[1] == "kanban" and parts[2] == "cost-quality":
                 self._reply_json(200, kanban.cost_quality_analysis())
+                return
+            if len(parts) == 3 and parts[1] == "kanban" and parts[2] == "deps-graph":
+                # ?stage=xxx 过滤阶段（缺省 None=全板）；纯读，viewer 可读
+                stage = next((unquote(p[6:]) for p in query.split("&")
+                              if p.startswith("stage=")), None)
+                self._reply_json(200, build_deps_graph(stage))
                 return
             # ── 配置中心 + 健康检查（M1/R3-R4）──
             if len(parts) == 2 and parts[1] == "profiles":

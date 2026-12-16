@@ -8,6 +8,7 @@ config.example.json 漂移。
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -270,3 +271,102 @@ class TestLazyRegistration:
         rows = effects.pending(config=config, include_dead=True)
         assert len(rows) == 1 and rows[0]["dead"] is True
         assert "orca.enabled=false" in rows[0]["last_error"]
+
+
+def _row(fx, row_id: int) -> dict:
+    """按 id 直查队列库一行（pending() 不暴露 id 列）。"""
+    with sqlite3.connect(str(effects.db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        r = conn.execute(
+            "SELECT generation, attempts, due, last_error, dead FROM effect WHERE id=?",
+            (row_id,)).fetchone()
+    assert r is not None
+    return {"generation": r["generation"], "attempts": r["attempts"], "due": r["due"],
+            "last_error": r["last_error"], "dead": bool(r["dead"])}
+
+
+def _make_dead_row(fx, key: str = "k") -> int:
+    """造一条 dead=1 的行并返回其 id（handler 必失败、max_attempts=1）。"""
+    def boom(payload, cfg):
+        raise RuntimeError("network down")
+
+    effects.register("demo", boom, max_attempts=1, base_backoff_seconds=2)
+    effects.enqueue("demo", key, {"v": 1}, config=_cfg(), now=10.0)
+    stats = effects.drain(config=_cfg(), now=10.0)
+    assert stats["dead"] == 1
+    with sqlite3.connect(str(effects.db_path())) as conn:
+        rows = conn.execute(
+            "SELECT id FROM effect WHERE kind='demo' AND key=? AND dead=1", (key,)).fetchall()
+    assert len(rows) == 1
+    return rows[0][0]
+
+
+class TestRetry:
+    def test_dead_row_replay_then_drainable(self, fx):
+        """dead 行重放后可被 drain 正常消费（人工救济后重新给满预算）。"""
+        row_id = _make_dead_row(fx)
+        result = effects.retry([row_id], config=_cfg(), now=20.0)
+        assert result["retried"] == [{"id": row_id}] and result["rejected"] == []
+        # 换成功 handler 后 drain 应消费该行
+        effects.register("demo", lambda payload, cfg: None)
+        stats = effects.drain(config=_cfg(), now=20.0)
+        assert stats["succeeded"] == 1
+        assert effects.pending(config=_cfg()) == []
+
+    def test_retry_bumps_generation(self, fx):
+        row_id = _make_dead_row(fx)
+        before = _row(fx, row_id)["generation"]
+        effects.retry([row_id], config=_cfg(), now=20.0)
+        after = _row(fx, row_id)["generation"]
+        assert after == before + 1
+
+    def test_retry_resets_attempts_to_zero(self, fx):
+        """attempts 归零（与 enqueue 幂等 upsert 保留 attempts 的语义不同）。"""
+        row_id = _make_dead_row(fx)
+        before = _row(fx, row_id)
+        assert before["attempts"] >= 1  # dead 行必然已耗尽预算
+        effects.retry([row_id], config=_cfg(), now=20.0)
+        after = _row(fx, row_id)
+        assert after["attempts"] == 0
+        assert after["dead"] is False and abs(after["due"] - 20.0) < 0.01
+        assert after["last_error"] is None
+
+    def test_queued_row_rejected_not_dead(self, fx):
+        effects.register("demo", lambda payload, cfg: None)
+        effects.enqueue("demo", "k", {"v": 1}, config=_cfg(), now=10.0)
+        with sqlite3.connect(str(effects.db_path())) as conn:
+            row_id = conn.execute("SELECT id FROM effect WHERE key='k'").fetchone()[0]
+        result = effects.retry([row_id], config=_cfg(), now=20.0)
+        assert result["retried"] == []
+        assert result["rejected"] == [{"id": row_id, "reason": "not_dead"}]
+
+    def test_missing_id_rejected(self, fx):
+        result = effects.retry([999999], config=_cfg(), now=20.0)
+        assert result["retried"] == []
+        assert result["rejected"] == [{"id": 999999, "reason": "not_found"}]
+
+    def test_invalid_id_rejected(self, fx):
+        result = effects.retry(["abc"], config=_cfg(), now=20.0)
+        assert result["rejected"] == [{"id": "abc", "reason": "invalid_id"}]
+
+    def test_disabled_config_rejects_all(self, fx):
+        row_id = _make_dead_row(fx)
+        cfg = _cfg(enabled=False)
+        result = effects.retry([row_id, 999999], config=cfg, now=20.0)
+        assert result["retried"] == []
+        assert len(result["rejected"]) == 2
+        assert all(r["reason"] == "disabled" for r in result["rejected"])
+        # dead 行原样保留，未被重放
+        assert _row(fx, row_id)["dead"] is True
+
+    def test_double_retry_second_goes_rejected(self, fx):
+        """同一 id 连续 retry 两次：第二次进 rejected——幂等救济不可重复叠加预算。"""
+        row_id = _make_dead_row(fx)
+        first = effects.retry([row_id], config=_cfg(), now=20.0)
+        assert first["retried"] == [{"id": row_id}]
+        second = effects.retry([row_id], config=_cfg(), now=21.0)
+        assert second["retried"] == []
+        assert second["rejected"] == [{"id": row_id, "reason": "not_dead"}]
+        # 第一次重放的语义未被第二次改动
+        row = _row(fx, row_id)
+        assert row["dead"] is False and row["attempts"] == 0 and abs(row["due"] - 20.0) < 0.01

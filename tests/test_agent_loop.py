@@ -21,6 +21,7 @@ from agent_go.agent_loop import (
     _openai_messages,
     _parse_tool_calls,
     _assistant_message,
+    attribute_stuck,
 )
 from agent_go.config import DEFAULT_CONFIG
 from agent_go.router import ProviderConfig, RoleRoute
@@ -785,3 +786,135 @@ class TestAgentLoopMCPProxy:
         tool_names = [t["name"] for t in json.loads(mock_urlopen.call_args_list[0][0][0].data)["tools"]]
         assert "Read" in tool_names
         assert not any(n.startswith("mcp__") for n in tool_names)
+
+
+class TestStuckAttribution:
+    """stuck 归因：最小 n-gram 模式 + 涉及文件 + 建议策略（触发逻辑不变）"""
+
+    @patch("urllib.request.urlopen")
+    def test_read_write_loop_attribution(self, mock_urlopen, logger, temp_dir):
+        """Read→Edit→Edit 读-写循环触发 stuck → 归因含工具对与文件名，建议先跑验证"""
+        mock_urlopen.side_effect = [
+            # turn1: Read a.py
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t1", "name": "Read", "input": {"file_path": "a.py"},
+            }])),
+            # turn2: Edit a.py (repeat=1)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t2", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+            # turn3: Edit a.py 同参数 (repeat=2)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t3", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+            # turn4: Read a.py（repeat 重置）
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t4", "name": "Read", "input": {"file_path": "a.py"},
+            }])),
+            # turn5: Edit a.py (repeat=1)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t5", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+            # turn6: Edit a.py (repeat=2)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t6", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+            # turn7: Edit a.py (repeat=3 ≥ 阈值 → 注入带归因的提醒)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t7", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+            # turn8: 仍重复 (repeat=4 > 阈值 → 判定卡死)
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t8", "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }])),
+        ]
+        loop = AgentLoop(logger)
+        result = loop.run("任务", temp_dir, make_route(), "key", make_config())
+        assert result.returncode == 1
+
+        # 归因注入提醒消息（第 7 轮注入，第 8 轮请求中可见）
+        eighth_req = mock_urlopen.call_args_list[7][0][0]
+        payload = json.loads(eighth_req.data)
+        user_texts = [m["content"] for m in payload["messages"]
+                      if m["role"] == "user" and isinstance(m["content"], str)]
+        nudge = next(t for t in user_texts if "stuck 归因" in t)
+        assert "Edit→Edit" in nudge         # 最小 n-gram 重复片段（工具序列模式）
+        assert "a.py" in nudge                # 涉及文件
+        assert "先运行验证/测试" in nudge      # 读-写循环建议
+
+    @patch("urllib.request.urlopen")
+    def test_pure_read_loop_advice(self, mock_urlopen, logger, temp_dir):
+        """纯读循环 → 建议放宽检索关键词/换检索词"""
+        mock_urlopen.return_value = MockResponse(anthropic_response(tool_calls=[{
+            "id": "t1", "name": "Read", "input": {"file_path": "same.txt"},
+        }]))
+        loop = AgentLoop(logger)
+        result = loop.run("任务", temp_dir, make_route(), "key", make_config())
+        assert result.returncode == 1
+
+        # 提醒消息含归因：建议为放宽检索
+        last_req = mock_urlopen.call_args_list[-1][0][0]
+        payload = json.loads(last_req.data)
+        user_texts = [m["content"] for m in payload["messages"]
+                      if m["role"] == "user" and isinstance(m["content"], str)]
+        nudge = next(t for t in user_texts if "stuck 归因" in t)
+        assert "放宽检索关键词" in nudge
+        assert "same.txt" in nudge
+
+        # loop result（metering 汇总事件）新增嵌套键，既有键语义不变
+        summary = json.loads((temp_dir / "metering.jsonl").read_text(
+            encoding="utf-8").strip().splitlines()[-1]) \
+            if (temp_dir / "metering.jsonl").exists() else None
+        assert summary is None  # 未配置 metering_path 时不写文件（既有行为）
+
+    @patch("urllib.request.urlopen")
+    def test_below_threshold_no_attribution(self, mock_urlopen, logger, temp_dir):
+        """未达 stuck 阈值 → result（metering 汇总）中无归因字段"""
+        metering = temp_dir / "metering.jsonl"
+        config = make_config(_metering_path=str(metering),
+                             agent_loop={"stuck_repeat_threshold": 5})
+        mock_urlopen.side_effect = [
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": "t1", "name": "Read", "input": {"file_path": "same.txt"},
+            }])) for _ in range(4)
+        ] + [MockResponse(anthropic_response(text="完成"))]
+        loop = AgentLoop(logger)
+        result = loop.run("任务", temp_dir, make_route(), "key", config)
+        assert result.returncode == 0
+
+        summary = json.loads(metering.read_text(encoding="utf-8").strip().splitlines()[-1])
+        assert "stuck_attribution" not in summary
+        assert summary["stuck_detected"] is False
+
+    @patch("urllib.request.urlopen")
+    def test_short_history_no_false_positive(self, mock_urlopen, logger, temp_dir):
+        """调用序列不足 8 次（滚动窗口未满）→ 不误报归因"""
+        mock_urlopen.side_effect = [
+            # 5 次互不相同的调用（窗口未满 8）+ 完成
+            MockResponse(anthropic_response(tool_calls=[{
+                "id": f"t{i}", "name": "Read", "input": {"file_path": f"f{i}.txt"},
+            }])) for i in range(5)
+        ] + [MockResponse(anthropic_response(text="完成"))]
+        loop = AgentLoop(logger)
+        result = loop.run("任务", temp_dir, make_route(), "key", make_config())
+        assert result.returncode == 0
+
+        # 全程无 stuck 提醒注入（请求中不出现归因文本）
+        for call in mock_urlopen.call_args_list:
+            payload = json.loads(call[0][0].data)
+            texts = [m["content"] for m in payload["messages"]
+                     if m["role"] == "user" and isinstance(m["content"], str)]
+            assert not any("stuck 归因" in t for t in texts)
+
+        # 纯函数层面：短序列不误报，长序列正常提取模式
+        assert attribute_stuck([])["pattern"] == ""
+        assert attribute_stuck([("Read", "{}")])["pattern"] == ""  # 不足 n-gram 不提取
+        assert attribute_stuck([("Read", "{}"), ("Edit", "{}")])["pattern"] == "Read→Edit"
+        assert attribute_stuck([("Read", "{}"), ("Edit", "{}"), ("Edit", "{}")])["pattern"] \
+            == "Edit→Edit"
