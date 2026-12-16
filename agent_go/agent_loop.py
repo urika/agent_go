@@ -318,7 +318,7 @@ class AgentLoop:
         _repeat_count = 0
         # stuck 归因（B2 扩展）：滚动记录最近 8 次 (tool, 规范化参数摘要)，
         # 触发提醒时提取最小重复 n-gram 生成归因文本（触发/终止逻辑不变）
-        _call_history = deque(maxlen=8)
+        _call_history: "deque[tuple[str, str]]" = deque(maxlen=8)
         _stuck_attribution = None
         _stuck_nudged = False
         stuck_detected = False

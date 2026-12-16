@@ -174,10 +174,12 @@ def run_external_scanners(config: dict, workdir, timeout: int = 120) -> Dict[str
             except Exception as exc:  # worker 内部已隔离；此处兜底池级故障
                 results[i - 1] = _scanner_fallback_entry(entries[i - 1], i, exc)
 
+    # 兜底保证：池级故障行已被 fallback 覆盖，此处结果行均非 None（mypy narrows 不了，显式收窄）
+    final: List[dict] = [r if r is not None else _scanner_fallback_entry(entries[i], i + 1, RuntimeError("no result")) for i, r in enumerate(results)]
     return {
-        "results": results,
-        "all_passed": all(r["passed"] for r in results),
-        "blocking_failed": any(r["blocking"] and not r["passed"] for r in results),
+        "results": final,
+        "all_passed": all(r["passed"] for r in final),
+        "blocking_failed": any(r["blocking"] and not r["passed"] for r in final),
     }
 
 
@@ -230,7 +232,7 @@ def _run_scanner_entry(entry: dict, idx: int, workdir, timeout: int) -> dict:
     # ── 执行（&& 链拆分逐条执行，与 executor 验证命令口径一致）──
     start = time.time()
     try:
-        exit_code, err = _run_scanner_command(command, str(workdir), entry_timeout)
+        exit_code, err = _run_scanner_command(command, str(workdir), int(entry_timeout))
         item["exit_code"] = exit_code
         item["passed"] = exit_code == 0
         item["stderr_tail"] = (err or "")[-_STDERR_TAIL_LIMIT:]
