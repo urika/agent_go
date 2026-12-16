@@ -42,6 +42,7 @@ _PLAN_REPAIRABLE_BLOCKING_TYPES = frozenset({
     "unverifiable_upstream",
     "file_overlap_without_dependency",
     "symbol_conflict",
+    "duplicate_subtask_id",
     "over_decomposition",
     "empty_plan",
 })
@@ -440,6 +441,17 @@ def validate_plan_quality(
 
     for st in subtasks:
         sid = str(st.get("id", ""))
+        # id 唯一性（T-C2 消费侧实机形态，2026-12-15）：planner 产出重复 id 时管线按 id
+        # 覆盖/去重（results_map 后写覆盖先写、completed_ids 按 id 排除），一半交付物静默
+        # 丢失但仍 DELIVERY_READY——必须计划期阻断，修复轮由 planner 重排 id。
+        if sid and sid in seen_ids:
+            issues.append({
+                "type": "duplicate_subtask_id",
+                "subtask_id": sid,
+                "reason": (f"子任务 id 重复：{sid} 出现多次——管线按 id 关联结果与 wave，"
+                           f"重复 id 会导致交付物静默丢失。请为每个 step 分配唯一 id"
+                           f"（如 sub-1..sub-N）后再提交。"),
+            })
         seen_ids.add(sid)
         graph[sid] = [str(dep) for dep in st.get("depends_on", [])]
         command = str(st.get("verification", "") or "")

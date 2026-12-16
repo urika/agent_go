@@ -971,3 +971,31 @@ class TestSelfDevCoreFileGate:
         result = validate_plan_quality(subs, self_dev_core=None)
         types = [i["type"] for i in result.get("blocking_issues", [])]
         assert "self_dev_core_file_violation" not in types
+
+
+def test_duplicate_subtask_id_blocks():
+    """T-C2 消费侧实机形态（2026-12-15）：planner 4 步只给 2 个 id → 管线按 id 覆盖后
+    一半交付物静默丢失。id 重复＝blocking 且可修复（planner 修复轮重排 id）。"""
+    steps = [
+        {"id": "sub-1", "files": ["src/a.py"], "verification": "pytest tests/test_a.py"},
+        {"id": "sub-2", "files": ["src/b.py"], "verification": "pytest tests/test_b.py"},
+        {"id": "sub-1", "files": ["tests/test_a.py"], "verification": "pytest tests/test_a.py"},
+        {"id": "sub-2", "files": ["docs/x.md"], "verification": "pytest tests/test_b.py"},
+    ]
+    full = validate_plan_quality(steps)
+    dup = [i for i in full["blocking_issues"] if i["type"] == "duplicate_subtask_id"]
+    assert {i["subtask_id"] for i in dup} == {"sub-1", "sub-2"}
+    assert "duplicate_subtask_id" in full["repairable_issues"][0]["type"] or any(
+        i["type"] == "duplicate_subtask_id" for i in full["repairable_issues"]
+    )
+
+
+def test_unique_ids_no_duplicate_issue():
+    """唯一 id 不触发 duplicate 检查。"""
+    steps = [
+        {"id": "sub-1", "files": ["src/a.py"], "verification": "pytest tests/test_a.py"},
+        {"id": "sub-2", "files": ["docs/x.md"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_a.py"},
+    ]
+    full = validate_plan_quality(steps)
+    assert not any(i["type"] == "duplicate_subtask_id" for i in full["blocking_issues"])
