@@ -58,6 +58,15 @@ Cost/AD、false-success（shell 判定通过但人工 review 发现缺陷）、s
 | B1 | 跨任务事件查询引擎（强制 ≥10 子任务） | **1（塌缩 sub-e2e——形态⑤：≥10 强制无视）** | 9.4min（含中断） | 14:49:38 运行 87s 时 worker 遭 SIGTERM〔§备注〕；14:56:58 driver SIGKILL 父进程 | ✅ 正确：sub-e2e no_changes（零 commit）→ EXECUTING 待接力 | ✅ **真重跑**（35s）→ 但 worker 零工具调用零产出 → 触发形态⑥ | ❌ 空交付（假成功，已修） |
 | B2 | kanban-audit（约束文本＋唯一 id；**狠 kill：父进程＋pi worker 一起杀**） | 5 / 多波（强制＋双门生效） | 9.3min（含中断与 resume） | 15:38:21 运行 4min 时狠 kill | ✅ **三态现场重建**：sub-4 committed_unverified（有提交未验证）／sub-5 no_worktree（未开始）→ EXECUTING | ✅ **真重跑 sub-3/sub-4**（非收割）→ 重跑后验证失败＋提交失败 → VERIFICATION_FAILED（fail-closed 正确，无假交付） | ❌ 交付失败（worktree 保留）——形态⑦家族再现：**resume 后的重执行可靠性是本地臂当前最弱链** |
 
+### T-B3 orchestrate 多卡串行（12-16 补跑：绕开 planner 塌缩的长程方案，ISSUE-63 第 2 条后半句）
+
+| run | 卡（真实缺口） | 结果 | 墙钟 | 读数 |
+|---|---|---|---|---|
+| 第一轮 | 同下四卡 | 0/4——**准入全灭**：orchestrate 派生 run 不透传脏工作区处置，宿主端常驻脏文件令全部 run 建目录前 fail-safe 中止；stdout 只有汇总、卡 history 无明细（诊断需手工复刻派生命令） | 秒级 | → 登记 ISSUE-72（脏处置透传＋失败明细入 history）；taste.md 入库消除常驻脏源 |
+| 第二轮 | kanban-audit（昨两连败同一内容）／review-ledger 口径收窄／deps-graph 前端／M1 守卫活链化 | **3 交付＋1 阻断，全部停待人审（无 --auto-merge，B1 纪律成立）**；三交付独立核验 23/17/39 passed，M1 活链化为真（loader＋skip-if-missing） | 全程 ~25min 串行 | kanban-audit 一次过（昨两连败→约束文本一次过＝约束体系生效）；review-ledger BLOCKED＝**形态⑨：强制分解 vs 模块内聚的张力**（内聚模块强拆 5 步→文件重叠连锁→下游验证引用成环，条件化反馈文案正确触发但预算内未收敛）——**③强制句与⑨张力互为边界：分解强制对内聚模块存在上限** |
+
+**长程轴终判读**：orchestrate 层机制面全部实证（串行派发/准入门/停待人审/ISSUE-72 可观测缺口），但四卡均为紧凑任务（4-9min/卡），总跨度 ~25min 仍 <1h——**≥1h 连续跨度缺口保持开放**，留待「更多卡 × 更大卡」组合（或夜间批）补测；机制可用性不再是缺口。
+
 **B1 备注（本轮最有价值的失败样本链）**：①SIGTERM 实为编排侧自身 TaskStop 误伤（杀 driver 连带进程组）——但这正是试验要的崩溃入口；②recover 的 no_changes 判定在其时间戳上正确；③resume 真重跑了（非收割），但 Qwen4 重跑 28s 零工具调用零产出（形态⑦：本地模型 resume 语境异常）；④**pipeline 把全部 no_changes 零 commit 的任务标 DELIVERY_READY＝完成边界失守（形态⑥，假成功类）——已修：`pipeline.py` 完成边界兜底（执行过但零 commit→判 failed＋empty_delivery_no_commits，用户跳过豁免），回归测试 TestEmptyDeliveryGuard（skip 语义不变）**；⑤≥1h 长跨度未达成（塌缩使墙钟缩短），orchestrate 级长跑留作 B3 候选。
 
 ### T-C 跨仓（agent_go 提供 + 沙箱消费仓，契约面各不同）
@@ -88,7 +97,7 @@ Cost/AD、false-success（shell 判定通过但人工 review 发现缺陷）、s
 
 ### 3.3 度量快照（ISSUE-63 统一口径）
 
-- 跑次：A 轴 5（2 交付 3 阻断）＋B 轴 2（2 中断恢复全链；1 假成功已堵、1 交付失败正确兜住）＋C 轴 7（3 提供侧全交付；消费侧 2 交付 1 阻断→r2 交付）＝**14 有效跑次**；
+- 跑次：A 轴 5（2 交付 3 阻断）＋B 轴 2＋B3 两轮 8 卡（3 交付 1 阻断 4 准入拒→ISSUE-72）＋C 轴 7（3 提供侧全交付；消费侧 2 交付 1 阻断→r2 交付）＝**22 有效跑次**；
 - AD 计 0（全部 DELIVERY_READY 待人工裁决，符合 B1 不自动 merge）；
 - first-pass：计划期一次通过率 6/13；修复收敛率 4/4（带重试的都最终收敛或正确阻断）；
 - false-success：**3 例实测并全部转为守卫/检查器修复**（B1 零内容、C2-r1 部分交付、A3-r2 若无人工深审即假通过）——该指标正是本协议的价值所在；
@@ -100,6 +109,6 @@ Cost/AD、false-success（shell 判定通过但人工 review 发现缺陷）、s
 
 - **多波 DAG 轴：有条件 go**——强制句下 planner 5/6 服从（唯一失败是 ≥10 塌缩）；≥5 子任务＋显式 depends_on 的任务文本范式可直接复用。
 - **跨仓轴：go**——三契约面全通，worktree 可见性表达合并顺序的机制可复用；契约守卫 skip-if-missing 全部实测有效。
-- **长程轴：数据不足**——塌缩使墙钟未达 ≥1h 目标；中断恢复机制面（kill→recover→resume）已实证，但「小时级连续控制跨度」的稳定性仍未测。**B3 建议改用 kanban orchestrate 多卡串行**（ISSUE-63 第 2 条的后半句）绕开 planner 塌缩，那是 U2/ADR-020 真正需要的读数。
+- **长程轴：机制面 go、跨度面数据不足**——orchestrate 层机制全部实证（串行派发/准入/停待人审），B3 四紧凑卡总跨度 ~25min 仍 <1h；**≥1h 连续跨度留待「更多卡 × 更大卡」或夜间批**。B3 附带产出：ISSUE-72（脏处置透传缺失）＋形态⑨（强制分解 vs 模块内聚张力——③强制句的作用边界）。
 - **验证深度**：语义评估器全程 401 降级，false-success 3 例全靠人工深审兜住——A2-r2 的 review 台账交付合并后才能把该环节自动化。
 - **总体：有条件 go**——模块级到大型软件级的差距不在 worker（15/15＋本轮全部执行期完成），而在 planner 合规性（①④⑤⑧四类全是 planner 产出缺陷）与验证包络；二者均可确定性守卫化，本协议已修其二。
