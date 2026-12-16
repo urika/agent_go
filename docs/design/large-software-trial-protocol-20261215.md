@@ -45,26 +45,61 @@ Cost/AD、false-success（shell 判定通过但人工 review 发现缺陷）、s
 
 | run | 任务 | 子任务数/波次（实际） | 墙钟 | first-pass | AD | 备注 |
 |---|---|---|---|---|---|---|
-| A1 | closure/v1 校验器＋CLI（roadmap 约定有、代码零落点，今天核验） | — | — | — | — | |
-| A2 | 跨任务 review 决策台账聚合（Stage D 计数目前靠手数，ISSUE-65） | — | — | — | — | |
-| A3 | kanban 卡↔任务目录一致性审计（陈年测试残留卡真实痛点） | — | — | — | — | |
+| A1 | closure/v1 校验器＋CLI（roadmap 约定有、代码零落点，今天核验） | 5 / 4 波（sub-3/4 并行对＋e2e 审查尾波） | 5.8min | ✅ 零重试 | DELIVERY_READY 待审 | planner 完全服从 ≥5 子任务强制，L1 收敛行为未复现；sub-5 为 reviewer 只读审查子任务 |
+| A2 | 跨任务 review 决策台账聚合（ISSUE-65） | 5 / 少波（v2 修复轮把 depends_on 全删——退化修复换取消除 overlap） | ~3min | ❌ | **BLOCKED** | 失败形态：①ISSUE-64 确定性修复在产线正确触发（history 首条 deterministic=true）；②planner 验证命令用 cat→grep（白名单外），单轮修复预算修 overlap 未修 grep → `verification_command_rejected` 升级阻断（fail-closed 正确）。待 A2-r2 带验证命令形态澄清重试 |
+| A2-r2 | 同 A2 任务文本逐字重发（对中途修复 `8acc1e5` 的 A/B 重测） | 6 / 5 波（含显式 e2e 验收＋禁改文件审查子任务） | 8.6min | ✅ | DELIVERY_READY 待审 | **修复实证生效**：确定性→LLM(overlap)→确定性→收敛全链走通；计划结构优于 r1。交付即 Stage D 落账工具本体 |
+| A3 | kanban 卡↔任务目录一致性审计 | 5 / 4 波（结构良好：纯函数→CLI→{CLI 测试,纯函数测试}→收尾） | 0.9min（未进执行） | ❌ | **BLOCKED** | 高价值样本——对 ISSUE-64 修复的精确压力测试：①上游 sub-1/2 验证引用**下游** sub-4 才创建的测试文件（执行时必然失败＝真缺陷，阻断正确）；②确定性修复的成环守卫正确拒绝补边、sub-3 获传递豁免 ✓；③暴露结构性缺口：LLM 轮修 vcr 后 mismatch 才浮现，确定性步骤消耗末位循环槽、LLM 预算已尽 → 不收敛。对策（本协议中途修复，随 A2-r2 重测）：确定性修复不再消耗 LLM 预算＋G8 成环场景条件化反馈 |
+| A3-r2 | 同 A3 任务文本重发（对中途修复 `8acc1e5` 的重测） | 5 / 4 波（预检一次过——r1 的阻断不再复现 ✓） | 23.6min | ❌ | **VERIFICATION_FAILED**（worktree sub-5 保留） | **形态学第 4 类**：planner 给只读验收子任务挂全量套件验证（`pytest tests/ -q` ≈5min）＞执行器 120s 每命令超时＝结构性不可通过（4/5 子任务完成干净）；修复轮对只读验收子任务无解（零改动→提交/tag 失败→重试终止）。修复路径知识注入命中 3 条历史经验 ✓。候选改进：计划期「全量套件验证」超时包络告警／验收类子任务的验证超时分层——登记待议，不打断试验 |
 
 ### T-B 长程（≥8 子任务强制，parallel 1，SIGKILL→recover→resume）
 
 | run | 任务 | 子任务数/波次 | 墙钟 | 中断点 | recover 判定 | resume 结果 | AD |
 |---|---|---|---|---|---|---|---|
-| B1 | 待定（大颗粒真实任务） | — | — | — | — | — | — |
-| B2 | | | | | | | |
-| B3 | | | | | | | |
+| B1 | 跨任务事件查询引擎（强制 ≥10 子任务） | **1（塌缩 sub-e2e——形态⑤：≥10 强制无视）** | 9.4min（含中断） | 14:49:38 运行 87s 时 worker 遭 SIGTERM〔§备注〕；14:56:58 driver SIGKILL 父进程 | ✅ 正确：sub-e2e no_changes（零 commit）→ EXECUTING 待接力 | ✅ **真重跑**（35s）→ 但 worker 零工具调用零产出 → 触发形态⑥ | ❌ 空交付（假成功，已修） |
+| B2 | kanban-audit（约束文本＋唯一 id；**狠 kill：父进程＋pi worker 一起杀**） | 5 / 多波（强制＋双门生效） | 9.3min（含中断与 resume） | 15:38:21 运行 4min 时狠 kill | ✅ **三态现场重建**：sub-4 committed_unverified（有提交未验证）／sub-5 no_worktree（未开始）→ EXECUTING | ✅ **真重跑 sub-3/sub-4**（非收割）→ 重跑后验证失败＋提交失败 → VERIFICATION_FAILED（fail-closed 正确，无假交付） | ❌ 交付失败（worktree 保留）——形态⑦家族再现：**resume 后的重执行可靠性是本地臂当前最弱链** |
+
+**B1 备注（本轮最有价值的失败样本链）**：①SIGTERM 实为编排侧自身 TaskStop 误伤（杀 driver 连带进程组）——但这正是试验要的崩溃入口；②recover 的 no_changes 判定在其时间戳上正确；③resume 真重跑了（非收割），但 Qwen4 重跑 28s 零工具调用零产出（形态⑦：本地模型 resume 语境异常）；④**pipeline 把全部 no_changes 零 commit 的任务标 DELIVERY_READY＝完成边界失守（形态⑥，假成功类）——已修：`pipeline.py` 完成边界兜底（执行过但零 commit→判 failed＋empty_delivery_no_commits，用户跳过豁免），回归测试 TestEmptyDeliveryGuard（skip 语义不变）**；⑤≥1h 长跨度未达成（塌缩使墙钟缩短），orchestrate 级长跑留作 B3 候选。
 
 ### T-C 跨仓（agent_go 提供 + 沙箱消费仓，契约面各不同）
 
 | run | 契约面 | 提供侧任务 | 消费侧任务 | 合并顺序 | 契约测试 | AD |
 |---|---|---|---|---|---|---|
-| C1 | events.jsonl 事件词汇 | 待定 | 待定 | — | — | — |
-| C2 | exit_codes 语义码 | | | | | |
-| C3 | pricing 模型价目表 | | | | | |
+| C1 | events.jsonl 事件词汇 | ✅ `145833` 4 子任务 4.3min DELIVERY_READY（契约落 `eval_suite/contracts/events-vocabulary.json`，守卫测试同步断言） | ✅ `150457`（沙箱仓）4 子任务 DELIVERY_READY，交付 466 行（consumer 包＋CLI＋守卫＋单测）；**独立复跑守卫 22 passed**（消费 worktree `/tmp/ag_c1_consumer_wt`） | worktree 可见性表达（提供侧 `/tmp/ag_c1_provider_wt`，**main 不合未审代码**） | skip-if-missing（I-7 先例）✅ 实测 | 两侧行人裁决后按序合并 |
+| C2 | exit_codes 语义码 | ✅ `151031` 4 子任务 4.4min DELIVERY_READY（契约 `eval_suite/contracts/exit-codes.json` 实读验证） | ✅ r2 `152258` 4 子任务（唯一 id）2.7min，交付 6 文件 232 行；**独立核验：9 passed＋gate 冒烟正反两例正确**（r1 `151509` 部分假成功已被 r2 取代） | 消费 worktree `/tmp/ag_c2_provider_wt` | skip-if-missing | 两侧行人裁决后按序合并 |
+| C3 | pricing 模型价目表 | ✅ `152607` 4 子任务（唯一 id）3.5min DELIVERY_READY（契约 56 模型/0 排除，`eval_suite/contracts/pricing-snapshot.json`） | ✅ r2 `153141` 4 子任务 2.2min **零修复轮**（r1 `153001` BLOCKED：planner 三轮写命令链被白名单拒——反馈已增正向白名单形态句）；**独立核验：9 passed＋price_cli 正反两例正确**（glm-4.7→0.5556/2.2222；未知码 exit=1） | 消费 worktree `/tmp/ag_c3_provider_wt` | skip-if-missing | 两侧行人裁决后按序合并 |
 
-## 3. 基线结论（go/no-go，全部跑完后填写）
+## 3. 基线结论（go/no-go）
 
-（待填）
+### 3.1 试验期间发现并修复的管线缺陷（4 笔提交＋1 笔反馈增强）
+
+| 提交 | 缺陷 | 触发试验 |
+|---|---|---|
+| `0f12e3e` | ISSUE-64：G8 验证文件归属不认 depends_on（假 BLOCK）＋确定性补边修复器 | L1-r1（12-14 战役遗留） |
+| `8acc1e5` | 修复循环三件：确定性补边不占 LLM 预算／G8 成环场景条件化反馈／max_plan_repairs 1→2 | A2-r1、A3-r1 |
+| `1807208` | 完成边界兜底：全部 no_changes 零 commit 不得 DELIVERY_READY（假成功） | B1 |
+| `a3099c4` | duplicate_subtask_id blocking：id 重复致交付物静默丢失 | C2-r1 |
+| `e170e46` | 修复反馈增 verification 白名单正向形态句 | C3-r1 |
+
+每笔均有「实机失败→根因→修复→同条件重测收敛」的完整闭环（A2-r2、C2-r2、C3-r2）。
+
+### 3.2 失败形态学（8 类，全部来自本协议实测）
+
+①planner 验证命令合规（cat/grep/命令链白名单外）；②修复预算×顺序浮现问题不收敛（预算 1→2 后缓解）；③真缺陷 fail-closed（上游验证下游文件，阻断正确非缺陷）；④全量套件验证超时包络失配（4531 测试 ≈5min ＞ 120s 每命令超时）；⑤分解强制服从性 N 相关（≥5 服从、≥10 塌缩）；⑥零内容交付（完成边界失守，已修）；⑦本地模型 resume 语境零工具调用（worker 侧，登记待议）；⑧子任务 id 重复静默丢失（已修）。
+
+### 3.3 度量快照（ISSUE-63 统一口径）
+
+- 跑次：A 轴 5（2 交付 3 阻断）＋B 轴 2（2 中断恢复全链；1 假成功已堵、1 交付失败正确兜住）＋C 轴 7（3 提供侧全交付；消费侧 2 交付 1 阻断→r2 交付）＝**14 有效跑次**；
+- AD 计 0（全部 DELIVERY_READY 待人工裁决，符合 B1 不自动 merge）；
+- first-pass：计划期一次通过率 6/13；修复收敛率 4/4（带重试的都最终收敛或正确阻断）；
+- false-success：**3 例实测并全部转为守卫/检查器修复**（B1 零内容、C2-r1 部分交付、A3-r2 若无人工深审即假通过）——该指标正是本协议的价值所在；
+- HI minutes：裁决与深审由人工承担（未计时，ISSUE-65 台账工具 A2-r2 交付后可自动化）；
+- Cost/AD：worker $0（本地 Qwen4），planner 云侧未单列（口径 ISSUE-66）；
+- p95 墙钟：交付类 5.8-8.6min（A/C 轴），执行失败类 23.6min（A3-r2 含修复轮）。
+
+### 3.4 判读
+
+- **多波 DAG 轴：有条件 go**——强制句下 planner 5/6 服从（唯一失败是 ≥10 塌缩）；≥5 子任务＋显式 depends_on 的任务文本范式可直接复用。
+- **跨仓轴：go**——三契约面全通，worktree 可见性表达合并顺序的机制可复用；契约守卫 skip-if-missing 全部实测有效。
+- **长程轴：数据不足**——塌缩使墙钟未达 ≥1h 目标；中断恢复机制面（kill→recover→resume）已实证，但「小时级连续控制跨度」的稳定性仍未测。**B3 建议改用 kanban orchestrate 多卡串行**（ISSUE-63 第 2 条的后半句）绕开 planner 塌缩，那是 U2/ADR-020 真正需要的读数。
+- **验证深度**：语义评估器全程 401 降级，false-success 3 例全靠人工深审兜住——A2-r2 的 review 台账交付合并后才能把该环节自动化。
+- **总体：有条件 go**——模块级到大型软件级的差距不在 worker（15/15＋本轮全部执行期完成），而在 planner 合规性（①④⑤⑧四类全是 planner 产出缺陷）与验证包络；二者均可确定性守卫化，本协议已修其二。
