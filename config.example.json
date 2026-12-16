@@ -28,7 +28,7 @@
     "notify_on_complete": true,
     "notify_command": "",
     "web_confirm_timeout_sec": 1800,
-    "max_plan_repairs": 1,
+    "max_plan_repairs": 2,
     "plan_preflight_repair_enabled": true
   },
   "verification": {

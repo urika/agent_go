@@ -828,12 +828,14 @@ def _preflight_repair_plan(
     if not behavior.get("plan_preflight_repair_enabled", True):
         return plan, iteration, [], {}
 
-    max_repairs = max(0, int(behavior.get("max_plan_repairs", 1)))
+    max_repairs = max(0, int(behavior.get("max_plan_repairs", 2)))
     repair_history: list[dict] = []
     current = plan
     current_iteration = iteration
+    llm_rounds = 0
+    det_rounds = 0
 
-    for repair_index in range(max_repairs + 1):
+    while True:
         # Plan steps already contain the fields consumed by the deterministic
         # quality checks; avoid materializing skills/subtasks before approval.
         probe_subtasks = current.get("steps") or []
@@ -842,10 +844,13 @@ def _preflight_repair_plan(
         repairable = quality.get("repairable_issues", [])
         if not repairable:
             return current, current_iteration, repair_history, quality
-        # ISSUE-64：确定性修复优先于 LLM 修订——verification_file_mismatch 且拥有者
-        # 明确时自动补 depends_on（执行顺序因此变安全），不消耗 LLM 修订预算。
+        # ISSUE-64/A3 试验读数：确定性修复不消耗 LLM 修订预算——问题会顺序浮现
+        # （LLM 轮修掉 A 后 B 才显形），确定性步骤若挤占循环末位会让预算当场耗尽
+        # （A3 task-20261215-140626 实机形态：mismatch 在 LLM 轮后浮现即无轮可用）。
+        # 预算语义回归「LLM 修订轮次」本义；确定性步骤独立封顶（补边 set-once 幂等，无死循环风险）。
         _det_fixes = repair_verification_mismatch(probe_subtasks, quality)
-        if _det_fixes:
+        if _det_fixes and det_rounds < 2:
+            det_rounds += 1
             repair_history.append({
                 "from_iteration": current_iteration,
                 "to_iteration": current_iteration,
@@ -857,12 +862,14 @@ def _preflight_repair_plan(
             repairable = quality.get("repairable_issues", [])
             if not repairable:
                 return current, current_iteration, repair_history, quality
-        if repair_index >= max_repairs:
+            continue
+        if llm_rounds >= max_repairs:
             logger.warning(
                 "[plan_preflight] 修订次数已用尽: %s 个可修复问题仍存在",
                 len(repairable),
             )
             return current, current_iteration, repair_history, quality
+        llm_rounds += 1
 
         feedback = build_plan_repair_feedback(quality)
         previous_iteration = current_iteration
@@ -871,7 +878,7 @@ def _preflight_repair_plan(
             "[plan_preflight] Plan v%s 有 %s 个确定性问题，启动第 %s 次修订",
             previous_iteration,
             len(repairable),
-            repair_index + 1,
+            llm_rounds,
         )
         try:
             current = generate_plan(

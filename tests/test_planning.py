@@ -713,6 +713,24 @@ def test_repair_mismatch_noop_without_issues():
     assert repair_verification_mismatch(steps, quality) == []
 
 
+def test_verification_downstream_owned_reason_conditional():
+    """A3 试验读数（task-20261215-140626）：上游验证下游才创建的文件 → 理由给出条件化
+    指引（点明执行时文件不存在、depends_on 会成环），不再误导 LLM 修复轮。"""
+    steps = [
+        {"id": "sub-1", "files": ["src/kanban_audit.py"],
+         "verification": "pytest tests/test_kanban_audit.py"},
+        {"id": "sub-4", "files": ["tests/test_kanban_audit.py"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_kanban_audit.py"},
+    ]
+    full = validate_plan_quality(steps)
+    m = [w for w in full["warnings"]
+         if w["type"] == "verification_file_mismatch" and w["subtask_id"] == "sub-1"]
+    assert len(m) == 1
+    assert "下游子任务" in m[0]["reason"]
+    assert "会成环" in m[0]["reason"]
+    assert "depends_on 或将该文件加入" not in m[0]["reason"]  # 不可行建议不再出现
+
+
 # ═══════════════════════════════════════════════════════════════
 # 改进 C（轻量版）：并行 wave 内跨文件 import 关系 warning
 # ═══════════════════════════════════════════════════════════════

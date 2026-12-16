@@ -652,14 +652,26 @@ def validate_plan_quality(
             if owners and sid not in owners and not any(
                 _has_dependency_path(_dep_graph, sid, owner) for owner in owners
             ):
+                # A3 试验读数（task-20261215-140626）：拥有者全在本步骤下游（补 depends_on
+                # 必成环）时，旧文案还在建议 depends_on，误导 LLM 修复轮——给条件化指引。
+                _downstream_owned = any(
+                    _has_dependency_path(_dep_graph, owner, sid) for owner in owners
+                )
+                if _downstream_owned:
+                    _reason = (f"子任务 {sid} 的验证命令引用了 {norm}，但该文件属于其下游子任务 "
+                               f"{'/'.join(owners)}——本步骤执行时该文件尚不存在，验证必然失败；"
+                               f"补 depends_on 会成环不可行。请把验证改为 python -c 导入冒烟等"
+                               f"不依赖下游产物的形态，或调整拆分让该测试文件由本步骤或其上游拥有。")
+                else:
+                    _reason = (f"子任务 {sid} 的验证命令引用了 {norm}，但该文件属于 "
+                               f"{'/'.join(owners)}——若依赖其产物，请补充 depends_on 或将该文件加入 "
+                               f"本步骤的 files；否则请改用本步骤相关的验证文件。")
                 warnings.append({
                     "type": "verification_file_mismatch",
                     "subtask_id": sid,
                     "verified_file": norm,
                     "owned_by": owners,
-                    "reason": (f"子任务 {sid} 的验证命令引用了 {norm}，但该文件属于 "
-                               f"{'/'.join(owners)}——若依赖其产物，请补充 depends_on 或将该文件加入 "
-                               f"本步骤的 files；否则请改用本步骤相关的验证文件。"),
+                    "reason": _reason,
                 })
 
     # A2: 函数级验收契约 — 子任务改动核心文件但验证为整仓/整目录级（suite）→ 弱锚定 warning。

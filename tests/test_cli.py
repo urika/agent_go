@@ -214,6 +214,63 @@ class TestPlanPreflightRepair:
                        for i in quality["repairable_issues"])
         assert quality["status"] != "blocked"
 
+    def test_mismatch_surfacing_after_llm_gets_own_round(self, tmp_path):
+        """A3 试验读数回归：LLM 轮修掉 A 后 mismatch 才浮现 → 确定性修复（成环不可补）
+        不消耗 LLM 预算，预算内仍有第二轮 LLM 修订可用（max_plan_repairs=2 默认）。"""
+        from agent_go.cli import _preflight_repair_plan
+
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        v1 = {
+            "overview": "test",
+            "steps": [
+                {"id": "s1", "title": "impl", "files": ["src/a.py"],
+                 "verification": "grep OK out.txt"},
+                {"id": "s2", "title": "tests", "files": ["tests/test_x.py"],
+                 "depends_on": ["s1"], "verification": "pytest tests/test_x.py"},
+            ],
+        }
+        v2 = {
+            "overview": "test",
+            "steps": [
+                {"id": "s1", "title": "impl", "files": ["src/a.py"],
+                 "verification": "pytest tests/test_x.py"},   # 修了白名单问题，却引入下游 mismatch
+                {"id": "s2", "title": "tests", "files": ["tests/test_x.py"],
+                 "depends_on": ["s1"], "verification": "pytest tests/test_x.py"},
+            ],
+        }
+        v3 = {
+            "overview": "test",
+            "steps": [
+                {"id": "s1", "title": "impl", "files": ["src/a.py"],
+                 "verification": "python -c \"import agent_go.events_query\""},
+                {"id": "s2", "title": "tests", "files": ["tests/test_x.py"],
+                 "depends_on": ["s1"], "verification": "pytest tests/test_x.py"},
+            ],
+        }
+        config = {
+            "behavior": {"plan_preflight_repair_enabled": True, "max_plan_repairs": 2},
+            "skills": {"auto_discover": False},
+        }
+        with patch("agent_go.cli.generate_plan", side_effect=[v2, v3]) as mock_generate:
+            result, iteration, history, quality = _preflight_repair_plan(
+                v1,
+                task="test task",
+                repo=tmp_path,
+                config=config,
+                logger=MagicMock(),
+                task_dir=task_dir,
+                skill_plan_context="",
+                spec_context="",
+                initial_docs="",
+                iteration=1,
+            )
+
+        assert mock_generate.call_count == 2          # 第二个问题在 LLM 轮后浮现，仍有轮可用
+        assert iteration == 3
+        assert result["steps"][0]["verification"].startswith("python -c")
+        assert quality["status"] != "blocked"
+
 
 class TestCmdRunBaseline:
     """A3 未提交基线处理：cmd_run 启动时的 dirty 检测与处置。"""

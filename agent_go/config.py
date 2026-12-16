@@ -40,8 +40,8 @@ DEFAULT_CONFIG = {
         "show_agent_prompt": True,          # 展示给 Agent 的 Prompt
         "show_resource_map": True,           # 展示共享资源清单
         "max_plan_iterations": 5,            # 最大 Plan 重生成次数
-        "plan_preflight_repair_enabled": True,  # 执行前确定性 Plan 修订（最多一次）
-        "max_plan_repairs": 1,                # Plan preflight 自动修订上限
+        "plan_preflight_repair_enabled": True,  # 执行前确定性 Plan 修订（确定性补边不计入预算）
+        "max_plan_repairs": 2,                # Plan preflight LLM 修订上限（A3 试验读数：问题顺序浮现需 ≥2 轮，2026-12-15）
         "notify_on_complete": True,          # 任务完成时发桌面通知（macOS osascript）
         "notify_command": "",                # 自定义通知命令，如 "curl -X POST ..."
         "web_confirm_timeout_sec": 1800,     # --confirm-mode web 每道停靠的上限（秒）；ADR-027 D3，默认即原 30 分钟
