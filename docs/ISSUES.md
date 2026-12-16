@@ -981,3 +981,141 @@ adr010-p2-oczen 批量中 add-format-helper / fix-missing-default 两条「通�
 ——`monkeypatch.setattr(os, "getpgid", 恒抛 ProcessLookupError)`。终止路径 100%
 确定走 `proc.kill()` 回退分支（即全部 7 处断言的分支），与机器负载解耦，同时
 消除向真实进程组发信号的副作用。
+
+---
+
+## 2026-12-15 项目 Review：SDD × 大型软件落地问题清单
+
+> 来源：2026-12-15 对主干的 review（119 模块 / 4,522 tests）＋近日本地 Qwen4 dogfood 战役（15/15，均为有界小任务）。
+> 状态：🆕 新建（除注明外）；优先级 P1 高风险 / P2 需排期 / P3 改进。
+> 说明：本次 review 已同步修正主文档中的状态漂移（README、PRD、功能架构、需求入口规格、roadmap、config-schema、SDD 参考、生命周期文档）；ISSUE-61 继续跟踪 CI 守卫与剩余漂移。
+
+### ISSUE-61 [P1][docs] 文档与实现漂移：状态/计数/编号多处过期
+
+- **位置**：`README.md`、`docs/prd.md` §3.1/§4.0、`docs/design/functional-architecture.md`、`docs/design/requirement-intake-requirements-20261120.md`、`docs/roadmap.md` §7.18/§7.19、`docs/design/config-schema.md`
+- **状态**：🟡 部分修复（2026-12-15 主文档已更新；CI 守卫待做）
+- **严重度**：P1（SDD 产品自身 spec 不是真相 → 对外可信度与协作成本风险）
+- **问题**：多份核心文档落后于实现：
+  - README 仍写 1,864 / 1,569 tests、MCP 6 tools；实际 4,522 tests、7 tools / 7 resources / 3 prompts。
+  - PRD §3.1 写「多卡片之间当前无依赖编排」，实际 F-REQ-3/4 已实现；§4.0 仍标 proposed。
+  - `functional-architecture.md` 写规格门「尚未实现」、多卡「没有依赖编排」；实际 `spec_anchor.py` 已接入 `delivery.py`。
+  - `requirement-intake-requirements-20261120.md` 标 Draft（未开工），roadmap §7.19 却已写 L1–L5 全部完成、AC-RI 36/36。
+  - roadmap §7.18 标题仍「交付门未实现」、§7.19 标题仍 proposed；顶部 ORC 状态「真机验收待 ORC-0」过期。
+  - `config-schema.md` 两个 `21c`（orca 与 asset_supply）段号冲突；一览表缺 21a/21b/21d。
+- **解决方向**：本次已更新主文档；下一步把文档一致性做成 CI 守卫（禁用过期计数/状态串、断言 config-schema 段号唯一、断言 roadmap 状态标记与 ADR/实现一致），并确定各文档 owner。
+- **验收**：
+  - `tools/` 新增文档漂移检查并在 CI 运行：过期串零命中、段号唯一、关键状态与代码/ADR 一致；
+  - README / PRD / functional-architecture / requirement-intake / roadmap / config-schema 互相一致；
+  - 主文档变更须同步该检查。
+
+### ISSUE-62 [P1][verification] 验证链单靠 shell，语义评估与架构/安全验证默认关，false-success 风险
+
+- **位置**：`agent_go/evaluator.py`、`agent_go/verify_chain.py`、`agent_go/dual_verify.py`、代理凭据配置
+- **状态**：🆕 新建
+- **严重度**：P1（验证/交付管道是历史第一损耗点：binary 78.8% → accepted delivery 46.9%，2026-10-27 评估；本轮本地战役语义评估因 401 全程降级为 shell-only）
+- **问题**：测试通过不等于正确/安全/可维护；语义评估器不可用时静默降级；架构审查、企业扫描器默认关闭；`dual_verify` 不进主链路。高风险任务可能以仅 shell 判定进入交付就绪。
+- **解决方向**：
+  - `doctor` 增加 evaluator/proxy 凭据健康检查（过期/401 可见）；任务 meta 显式记录 `evaluation_degraded`，禁止静默当通过；
+  - 高风险任务默认要求 `dual_verify`（程序化 probe + 独立复核）；
+  - 关键任务接入安全/架构扫描器（ENT-4 既有能力默认关，按试点配置开启）；
+  - 建立 false-success 基线指标（验证通过但 review 拒绝/返工）。
+- **验收**：
+  - 401/超时在 `doctor` 与任务 meta 中可见；无静默降级；
+  - 高风险任务未完成 dual_verify 不得进入 DELIVERY_READY；
+  - false-success 指标有基线并进试点报告；
+  - 至少 1 个试点任务启用扫描器并留痕。
+
+### ISSUE-63 [P1][scale] 大规模/长程证据空白：多波 DAG、长程任务、跨仓与多层需求均未验证
+
+- **位置**：`agent_go/pipeline.py`、`agent_go/executor.py`、`agent_go/kanban_orchestrate.py`、`agent_go/requirement_decompose.py`、`docs/roadmap.md` §7.18/阶段十五
+- **状态**：🆕 新建
+- **严重度**：P1（决定能否从「模块级」扩到「大型软件级」）
+- **问题**：
+  1. 现有有效证据都是分钟级有界任务（easy 35-38s / medium 47-230s / hard 124-404s）；小时级长程与长会话失败形态未实测；
+  2. planner 倾向把多子任务计划收敛成单子任务（本轮 L1-r2 四件套 → 1 子任务），多波 DAG 强约束未实证；
+  3. 同一 repo 严格串行、一个 task 绑一个 repo；跨仓无自动集成，需求拆解只做 3–8 个功能单元，无 PRD → 多层 epic → 任务树；
+  4. 长跑硬化 U2（ADR-020）仍是 Proposed；没有多轮长会话的 checkpoint/resume 压测。
+- **解决方向**（建议按顺序）：
+  1. 立「大型软件试点协议」：三类基准——多波 DAG（≥5 子任务、2–3 波、同仓串行）、长程任务（≥1–2h、含中断/恢复/watchdog）、跨仓试点（2 repo + 接口契约 + 手工合并顺序）；每类跑 3 次重复；
+  2. 强制多子任务计划：Spec 明确要求 ≥N 子任务及依赖，或以卡片层 `kanban orchestrate` 编排；记录 planner 是否将计划收敛；
+  3. 跨仓只做人工合并 + 契约测试；不承诺自动跨仓集成；
+  4. 度量统一：AD、first-pass、HI minutes、review 修改率、Cost/AD、false-success、spec 漂移、p95 墙钟；
+  5. 用数据决定是否推进 U2（ADR-020）与多级需求分解（PRD → epic → task）。
+- **验收**：
+  - 一份《大型软件试点协议与基线报告》，含上述三类基准各 3 次运行；
+  - 至少 1 个多波 ≥5 子任务任务全链路完成（含 resume 验证）；
+  - 至少 1 次 ≥1h 长程任务（含中断/恢复）；
+  - 至少 1 个 2-repo 跨仓试点（契约测试 + 人工合并记录）；
+  - 给出 go/no-go 与下一阶段范围。
+
+### ISSUE-64 [P2][planning] Plan 预检修复盲区：`verification_file_mismatch` 不认 `depends_on`
+
+- **位置**：`agent_go/planning.py`（预检/修复器）、`agent_go/cli.py` Plan 预检阻断路径
+- **状态**：✅ 已修复（2026-12-15）——G8 检查器认 `depends_on`（直接或传递上游拥有该测试文件即放行，复用 `_has_dependency_path`）＋新增确定性修复 `repair_verification_mismatch`（拥有者明确时自动补 `depends_on`，成环守卫；在 `_preflight_repair_plan` 内先于 LLM 修订执行、不消耗修订预算）。fail-closed 语义不变：无依赖路径的跨子任务验证引用仍告警并在未决时阻断。回归：tests/test_planning.py ISSUE-64 五例＋test_cli 确定性收敛例（generate_plan 零调用）。
+- **严重度**：P2（真实假阻塞：本轮 L1-r1 `task-20261214-234442-567-4b8a` planner 给文档子任务挂 `pytest tests/test_cost_weekly.py` → 修复轮一次未移除 → Plan 预检 fail-closed BLOCKED，worker 未启动）
+- **问题**：检查器判定 `verification_file_mismatch`，但修复器不接受通过 `depends_on` 指向拥有该文件的子任务，导致合法依赖被误判，且自动修复循环无法收敛。
+- **解决方向**：让检查器/修复器识别 `depends_on`（上游拥有测试文件时放行或改为依赖上游）；补回归 fixture；保留 fail-closed 语义但消除假阳性。
+- **验收**：新增 fixture（文档子任务依赖测试子任务）能自动修复并进入执行；不再因合法 `depends_on` 被 BLOCKED；全量测试绿。
+
+### ISSUE-65 [P2][governance] 人工门/merge 吞吐瓶颈与 Stage D 信任门未达
+
+- **位置**：`agent_go/pipeline.py` 交付门、`agent_go/review.py`、`agent_go/metrics.py compute_trust_metrics`、`docs/planning`
+- **状态**：🆕 新建
+- **严重度**：P2（大型软件任务量上去后，人工 review/merge 是硬约束）
+- **问题**：三个人工门（Plan 确认、失败审查、merge）是产品边界；B1 明确不自动 merge；`agent_go trust` 显示 Stage D 门未过（审查后修改率 n=3 <10；复发可见率 n=0；返工 n=0；盲区命中 n=1 <20）；本轮 15 个 delivery branch 待 review/merge，review 决策未落账。
+- **解决方向**：提供批量 review/决策记录与人工耗时采集；把 15 个分支 review 落账；制定 Stage D 样本计划（≥30 交付、≥10 review、≥5 失败、≥20 盲区）；在门未过前保持 fail-closed，不提前放行 auto-merge。
+- **验收**：15 分支 review 记录落账；`trust` 样本计数增长且可审计；review 耗时/修改率可报告；Stage D 门未达标仍不放行。
+
+### ISSUE-66 [P2][worker] Worker 选型不完整与成本口径失真
+
+- **位置**：`eval_suite/`、`agent_go/bench.py`、worker 配置
+- **状态**：🆕 新建
+- **严重度**：P2（选型结论不完整，成本读数不可用于商业判断）
+- **问题**：U1 仅两臂（pi-zhipuai AD 43/58 vs opencode-go 12/58）；主臂与 dsh 臂缺位；本地 Qwen4 15/15 是小样本且有界任务；编码套餐 $0 使成本口径不代表按量成本。
+- **解决方向**：补齐主臂与 dsh 臂；本地 Qwen4 扩样至 ≥30 任务（含失败探针与长程）；固定模型版本；分别报告套餐 $0 与按量价格成本。
+- **验收**：≥3 臂可比报告；本地样本 n≥30；Cost/AD 有按量口径与套餐口径两列；选型建议可复核。
+
+### ISSUE-67 [P2][enterprise] 企业化 P0 缺口：SSO、打包、IM 审批与部署画像
+
+- **位置**：`agent_go/rbac.py`、`docs/roadmap.md` 阶段十六 ENT-1/ENT-6/ENT-4、`audit-export`
+- **状态**：🆕 新建
+- **严重度**：P2（部门级采用前置；组织级明确不承诺）
+- **问题**：ENT-1 仅落地 RBAC 四角色 + trusted_header + 审计导出 P0；OIDC/SAML SSO、ENT-6 Docker/systemd 打包、IM 审批凭据、多实例/HA 未做；当前单机画像。
+- **解决方向**：先做单机部门级交付包：容器/systemd 部署单元、OIDC/SAML（或可信网关）接入、审计导出四类、IM 审批凭据；HA 明确不承诺。
+- **验收**：一键部署包与文档；SSO 登录与角色映射测试；审计导出四类；IM 审批断链回退 Web 台；单机并发画像与资源基线。
+
+### ISSUE-68 [P2][knowledge] 经验复利未通电：C4 回滚、I-7 卡待审、注入效果未度量
+
+- **位置**：`agent_go/knowledge.py`、`agent_go/supply_consumer.py`、swe-eval wiki-export 投影
+- **状态**：🆕 新建
+- **严重度**：P2（「越用越聪明」是方向不是现值）
+- **问题**：C4 KnowledgeStore A/B 因成本门 ROLLBACK；I-7 asset-supply 默认关且真仓 wiki 卡全 pending；没有 AD/Cost 改善证据；注入来源与命中未系统度量。
+- **解决方向**：人工审阅并放行一批 wiki 卡；小范围启用 asset-supply；为 KnowledgeStore 重立带成本门的 A/B；元数据记录注入来源/命中；不自动发布。
+- **验收**：≥1 批 approved 卡且完成有/无供给对照；KnowledgeStore 重评报告；注入命中率与成本可见；人工仍保留发布权。
+
+### ISSUE-69 [P2][architecture] 架构/设计层缺少轻量门与模板
+
+- **位置**：`agent_go/planning.py`、`agent_go/governance.py`、Task Spec 模板、`docs/design/software-development-lifecycle.md`
+- **状态**：🆕 新建
+- **严重度**：P2（大型软件第一风险是架构决策，不是代码生成）
+- **问题**：`architecture_review` 默认关闭；Task Spec 7 章没有架构/NFR/接口契约/迁移/可观测性模板；架构偏离主要靠人；大型软件缺失边界约束会在多模块中放大。
+- **解决方向**：增加轻量 SDD 架构卡模板（ADR/接口契约/非功能/迁移/可观测性）；关键模块 opt-in architecture review 与架构约束检查；保留人决策权，不由 LLM 决定架构。
+- **验收**：试点关键模块必须填写架构卡并在 review 中验证；架构偏离可记录与阻断；非关键任务默认行为不变。
+
+### ISSUE-70 [P2][spec] AC-017 真实锚定任务证据缺失与 SDD L 级术语混用
+
+- **位置**：`docs/evidence/spec-anchored/`、`docs/roadmap.md` §7.18、`docs/design/sdd-references-and-frameworks.md`、`docs/prd.md`
+- **状态**：🆕 新建
+- **严重度**：P2（对外不能宣称 Spec-Anchored/L3；文档口径不一致会误导客户）
+- **问题**：ADR-025 三切片已实现，但 `docs/evidence/spec-anchored/` 仅有 README，AC-017 真实锚定任务记录缺失；`sdd-references-and-frameworks.md` 曾写「处于 Level 2（Spec-Anchored）」，与 PRD「当前 L2 Spec-First → 目标 L3 Spec-Anchored」冲突；本仓 L2/L3/L5 与论文 Level 1/2/3 编号不同。
+- **解决方向**：用真实任务跑 `spec_mode=anchored`，按模板落 `AC-017-<task-id>.md`；统一对外/对内术语（对外 SDD Level 1/2/3，对内 L2/L3 显式加注）；更新 PRD/roadmap/SDD 参考。
+- **验收**：AC-017 文件存在且 gate 通过/阻断原因有据；文档无口径冲突；在 AC-017 完成前对外仍只称 Spec-First。
+
+### ISSUE-71 [P3][ops] 并发会话遗留任务缺租约/stale 回收
+
+- **位置**：任务目录 `~/.agent_go/task-*`、`agent_go/cli.py list`、`agent_go/doctor.py`、`agent_go/recover.py`
+- **状态**：🆕 新建
+- **严重度**：P3（任务账本可能被僵尸任务污染，影响信任指标与巡检）
+- **问题**：并发会话遗留 7 个 `utils.py multiply` 任务长期 EXECUTING（`task-20261214-055951-393-4961` 等，difficulty=None）；无租约/心跳过期回收；`agent_go trust` 已显示真实任务 45 个，僵尸任务会干扰样本统计。
+- **解决方向**：任务租约/心跳与 stale 检测；`list`/`doctor` 标记 stale 并给出安全处置；测试覆盖过期任务；清理后保持任务账本一致。
+- **验收**：stale 任务可被列出并有清理指引；模拟过期任务测试通过；清理后 `trust` 统计不被僵尸任务污染。

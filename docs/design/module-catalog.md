@@ -8,7 +8,7 @@
 | `cli.py` | CLI 命令、参数和运行入口 | task/meta/命令结果 |
 | `api.py` | LLM API、Plan、降级和缓存 | Plan JSON |
 | `ui.py` | Plan/子任务确认和交互 | confirmed plan/tasks |
-| `planning.py` | 计划检查、难度和耗时预估 | warnings/estimate |
+| `planning.py` | 计划检查（validate_plan_quality 确定性预检：scope/依赖/覆盖/G6 过度分解/G8 验证文件归属〔ISSUE-64：认 depends_on 直接/传递上游〕＋repair_verification_mismatch 确定性补 depends_on）、难度和耗时预估 | warnings/estimate |
 | `pipeline.py` | DAG wave、并发（含 T09 本地模型限流串行）、生命周期和清理 | meta/results |
 | `executor.py` | 单子任务 worktree、Claude、验证和 commit | result/commit/tag |
 | `subtask.py` | Claude headless、watchdog、进程控制 | subprocess result/metering |
@@ -161,7 +161,7 @@
 | `exit_codes.py` | Semantic process exit codes for CLI tools |
 | `failure.py` | Stable failure classes and policy (M0-3) |
 | `eval.py` | Quality/perf/cost (per-role)/reliability/UX analysis + eval gate ($/pass baseline + regression) |
-| `planning.py` | Planning helpers: estimate_task_duration |
+| `planning.py` | Plan quality checks (`validate_plan_quality` deterministic preflight incl. ISSUE-64 depends_on-aware verification-file check + `repair_verification_mismatch` deterministic depends_on backfill), difficulty and duration estimates |
 | `pricing.py` | Model price table (52 models), MODEL_TIER, provider defaults |
 | `replay.py` | Execution replay timeline: load meta/metering/results, ASCII/JSON visualization |
 | `checkpoint.py` | Worktree file snapshot manager: take/restore/delete |

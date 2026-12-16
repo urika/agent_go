@@ -15,7 +15,8 @@ from typing import Any, Optional
 __all__ = ["estimate_task_duration", "check_under_decomposition",
            "check_difficulty_mismatch", "difficulty_hint",
            "check_agent_prompt_functions", "validate_plan_quality",
-           "build_plan_repair_feedback", "check_subtask_file_overlap", "check_parallel_import_relations",
+           "build_plan_repair_feedback", "repair_verification_mismatch",
+           "check_subtask_file_overlap", "check_parallel_import_relations",
            "build_goal_contract", "compute_goal_adherence", "_subtask_file_scope", "_is_core_file"]
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,49 @@ def build_plan_repair_feedback(plan_quality: dict[str, Any], max_chars: int = 24
         lines.append(f"- {prefix}: {reason}")
     lines.append("请输出完整的新 Plan，而不是只输出修改说明。修订后必须再次通过所有确定性预检。")
     return "\n".join(lines)[:max_chars]
+
+
+def repair_verification_mismatch(steps: list[dict], plan_quality: dict[str, Any]) -> list[dict]:
+    """ISSUE-64：verification_file_mismatch 的确定性修复——把拥有该验证文件的
+    上游子任务补进本步骤的 depends_on（执行顺序因此变安全，不放宽任何门禁语义）。
+
+    仅处理可安全自动化的情形：拥有者存在、补边不成环；其余留给 LLM 修订或
+    warning-track 升级（fail-closed 不变）。返回已应用的修复列表（空 = 无可自动修复）。
+    """
+    by_id = {str(st.get("id", "")): st for st in steps}
+    graph: dict[str, list[str]] = {
+        str(st.get("id", "")): [str(d) for d in st.get("depends_on", []) or []]
+        for st in steps
+    }
+    applied: list[dict] = []
+    for issue in plan_quality.get("repairable_issues", []):
+        if issue.get("type") != "verification_file_mismatch":
+            continue
+        sid = str(issue.get("subtask_id", ""))
+        st = by_id.get(sid)
+        if st is None:
+            continue
+        owners = [str(o) for o in issue.get("owned_by", []) if str(o) in by_id and str(o) != sid]
+        if not owners:
+            continue
+        deps = st.setdefault("depends_on", [])
+        added: list[str] = []
+        for owner in owners:
+            if owner in deps:
+                continue
+            # 成环守卫：owner 已能到达 sid 时补边会成环 → 跳过，交回 LLM 修订/升级
+            if _has_dependency_path(graph, owner, sid):
+                continue
+            deps.append(owner)
+            graph[sid].append(owner)
+            added.append(owner)
+        if added:
+            applied.append({
+                "subtask_id": sid,
+                "added_dependency": added,
+                "verified_file": str(issue.get("verified_file", "")),
+            })
+    return applied
 
 
 def _subtask_file_scope(st: dict) -> set[str]:
@@ -581,6 +625,12 @@ def validate_plan_quality(
         sid = str(st.get("id", ""))
         for f in _subtask_file_scope(st):
             _all_owners.setdefault(f, []).append(sid)
+    # ISSUE-64：依赖图快照——下游 worktree 会 merge 上游 tag，上游测试文件在下游
+    # 验证时真实存在且可跑；验证上游测试是合法分层场景（直接或传递 depends_on）。
+    _dep_graph: dict[str, list[str]] = {
+        str(st.get("id", "")): [str(d) for d in st.get("depends_on", []) or []]
+        for st in subtasks
+    }
     for st in subtasks:
         sid = str(st.get("id", ""))
         command = str(st.get("verification", "") or "")
@@ -596,8 +646,12 @@ def validate_plan_quality(
             if norm in own_scope:
                 continue
             owners = _all_owners.get(norm, [])
-            # 验证了其他 step 专属文件（且本 step 未声明该文件）→ 依赖缺失
-            if owners and sid not in owners:
+            # 验证了其他 step 专属文件（且本 step 未声明该文件）→ 依赖缺失；
+            # 但 depends_on 上游（直接或传递）拥有该文件时是合法依赖，不告警（ISSUE-64
+            # 假阳性：L1-r1 文档子任务依赖测试子任务被误判，修复轮无法收敛 → BLOCKED）。
+            if owners and sid not in owners and not any(
+                _has_dependency_path(_dep_graph, sid, owner) for owner in owners
+            ):
                 warnings.append({
                     "type": "verification_file_mismatch",
                     "subtask_id": sid,

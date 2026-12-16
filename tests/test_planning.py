@@ -3,6 +3,7 @@ from agent_go.planning import (
     check_under_decomposition,
     DIFFICULTY_BASE_SUBTASKS, validate_plan_quality,
     check_agent_prompt_functions,
+    repair_verification_mismatch,
 )
 
 
@@ -619,6 +620,97 @@ def test_verification_file_not_owned_no_warning():
     ]
     full = validate_plan_quality(subtasks)
     assert not any(w["type"] == "verification_file_mismatch" for w in full["warnings"])
+
+
+def test_verification_owner_direct_depends_on_no_warning():
+    """ISSUE-64: 验证 depends_on 直接上游拥有的测试文件 → 合法依赖，不告警。
+
+    回归样本：L1-r1 task-20261214-234442-567-4b8a——planner 给文档子任务挂
+    测试子任务的测试文件，补 depends_on 后检查器仍误判，修复轮无法收敛 → BLOCKED。
+    """
+    subtasks = [
+        {"id": "sub-1", "files": ["tests/test_cost_weekly.py"],
+         "verification": "pytest tests/test_cost_weekly.py"},
+        {"id": "sub-2", "files": ["docs/design/cost-weekly.md"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_cost_weekly.py"},
+    ]
+    full = validate_plan_quality(subtasks)
+    assert not any(w["type"] == "verification_file_mismatch" for w in full["warnings"])
+
+
+def test_verification_owner_transitive_depends_on_no_warning():
+    """ISSUE-64: 传递依赖（sub-3 → sub-2 → sub-1 拥有文件）同样放行——上游 tag 逐波 merge，产物可见。"""
+    subtasks = [
+        {"id": "sub-1", "files": ["tests/test_x.py"], "verification": "pytest tests/test_x.py"},
+        {"id": "sub-2", "files": ["src/a.py"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_a.py"},
+        {"id": "sub-3", "files": ["docs/x.md"], "depends_on": ["sub-2"],
+         "verification": "pytest tests/test_x.py"},
+    ]
+    full = validate_plan_quality(subtasks)
+    assert not any(w["type"] == "verification_file_mismatch" for w in full["warnings"])
+
+
+def test_verification_owner_outside_dep_chain_still_warns():
+    """ISSUE-64 回归门: 拥有者不在依赖链上 → 仍告警（fail-closed 语义不放宽）。"""
+    subtasks = [
+        {"id": "sub-1", "files": ["src/cli.py"], "verification": "pytest tests/test_storage.py"},
+        {"id": "sub-2", "files": ["src/storage.py", "tests/test_storage.py"],
+         "verification": "pytest tests/test_storage.py"},
+        {"id": "sub-3", "files": ["docs/x.md"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_storage.py"},
+    ]
+    full = validate_plan_quality(subtasks)
+    mismatch = [w for w in full["warnings"] if w["type"] == "verification_file_mismatch"]
+    assert any(w["subtask_id"] == "sub-1" for w in mismatch)      # 无依赖引用他人文件 → 仍告警
+    assert any(w["subtask_id"] == "sub-3" for w in mismatch)      # 依赖的是 sub-1，文件属 sub-2 → 仍告警
+    assert not any(w["subtask_id"] == "sub-2" for w in mismatch)  # 自己拥有 → 不告警
+
+
+# ── ISSUE-64: verification_file_mismatch 确定性修复（自动补 depends_on）──
+
+def test_repair_mismatch_adds_owner_dependency():
+    """ISSUE-64: 单拥有者 → 自动补 depends_on，重验后不再告警（L1-r1 v2 真实形态）。"""
+    steps = [
+        {"id": "sub-2", "files": ["tests/test_cost_weekly.py"],
+         "verification": "pytest tests/test_cost_weekly.py"},
+        {"id": "sub-4", "files": ["docs/design/cli-commands.md"],
+         "verification": "python -m pytest tests/test_cost_weekly.py -q"},
+    ]
+    quality = validate_plan_quality(steps)
+    assert any(w["type"] == "verification_file_mismatch" for w in quality["warnings"])
+    applied = repair_verification_mismatch(steps, quality)
+    assert applied == [{"subtask_id": "sub-4", "added_dependency": ["sub-2"],
+                        "verified_file": "tests/test_cost_weekly.py"}]
+    assert steps[1]["depends_on"] == ["sub-2"]
+    full = validate_plan_quality(steps)
+    assert not any(w["type"] == "verification_file_mismatch" for w in full["warnings"])
+
+
+def test_repair_mismatch_cycle_guard_skips():
+    """ISSUE-64: 拥有者已依赖本步骤时补边会成环 → 跳过不补（sub-2 depends_on sub-1）。"""
+    steps = [
+        {"id": "sub-1", "files": ["src/a.py"], "verification": "pytest tests/test_x.py"},
+        {"id": "sub-2", "files": ["tests/test_x.py"], "depends_on": ["sub-1"],
+         "verification": "pytest tests/test_x.py"},
+        {"id": "sub-3", "files": ["docs/x.md"], "verification": "pytest tests/test_x.py"},
+    ]
+    quality = validate_plan_quality(steps)
+    mismatch = [w for w in quality["warnings"] if w["type"] == "verification_file_mismatch"]
+    assert any(w["subtask_id"] == "sub-1" for w in mismatch)  # sub-1 验证 sub-2 的测试文件
+    assert any(w["subtask_id"] == "sub-3" for w in mismatch)
+    applied = repair_verification_mismatch(steps, quality)
+    # sub-2 → sub-1 已存在依赖，补 sub-1 → sub-2 会成环 → 跳过；sub-3 可安全补
+    assert applied == [{"subtask_id": "sub-3", "added_dependency": ["sub-2"],
+                        "verified_file": "tests/test_x.py"}]
+    assert steps[1]["depends_on"] == ["sub-1"]  # sub-1 的 depends_on 未被改动（成环守卫生效）
+
+
+def test_repair_mismatch_noop_without_issues():
+    """ISSUE-64: 无 mismatch 问题时为空操作。"""
+    steps = [{"id": "sub-1", "files": ["src/a.py"], "verification": "pytest tests/test_a.py"}]
+    quality = validate_plan_quality(steps)
+    assert repair_verification_mismatch(steps, quality) == []
 
 
 # ═══════════════════════════════════════════════════════════════

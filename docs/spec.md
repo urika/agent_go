@@ -175,7 +175,12 @@ difficulty_hint(subtask)                                   → CR-G4 启发式�
 check_agent_prompt_functions(subtasks, repo, logger)      → P2 agent_prompt 函数引用静态检查（对比项目源码）
 validate_plan_quality(subtasks, requirements, repo)       → 确定性预执行检查（scope/dep/requirement + P2 集成；
                                                              含 G6 过度分解 blocking：≥3 子任务且 ≤2 文件；
-                                                             A1 核心文件串行共享为 warning 级，ISSUE-44）
+                                                             A1 核心文件串行共享为 warning 级，ISSUE-44；
+                                                             G8 verification 文件归属校验认 depends_on
+                                                             〔直接/传递上游拥有即放行〕，ISSUE-64）
+repair_verification_mismatch(steps, plan_quality)         → ISSUE-64 确定性修复：verification_file_mismatch
+                                                             自动补 depends_on（拥有者明确且补边不成环才动手；
+                                                             其余留给 LLM 修订/warning-track 升级，fail-closed 不变）
 ```
 
 ## executor.py — 子任务执行器

@@ -818,7 +818,11 @@ def _preflight_repair_plan(
     The worker never sees a Plan with a repairable deterministic defect. A
     second failed validation is returned to the normal Plan blocking path.
     """
-    from .planning import build_plan_repair_feedback, validate_plan_quality
+    from .planning import (
+        build_plan_repair_feedback,
+        repair_verification_mismatch,
+        validate_plan_quality,
+    )
 
     behavior = config.get("behavior", {})
     if not behavior.get("plan_preflight_repair_enabled", True):
@@ -838,6 +842,21 @@ def _preflight_repair_plan(
         repairable = quality.get("repairable_issues", [])
         if not repairable:
             return current, current_iteration, repair_history, quality
+        # ISSUE-64：确定性修复优先于 LLM 修订——verification_file_mismatch 且拥有者
+        # 明确时自动补 depends_on（执行顺序因此变安全），不消耗 LLM 修订预算。
+        _det_fixes = repair_verification_mismatch(probe_subtasks, quality)
+        if _det_fixes:
+            repair_history.append({
+                "from_iteration": current_iteration,
+                "to_iteration": current_iteration,
+                "issue_types": ["verification_file_mismatch"],
+                "issue_count": len(_det_fixes),
+                "deterministic": True,
+            })
+            quality = validate_plan_quality(probe_subtasks, requirements, repo=repo)
+            repairable = quality.get("repairable_issues", [])
+            if not repairable:
+                return current, current_iteration, repair_history, quality
         if repair_index >= max_repairs:
             logger.warning(
                 "[plan_preflight] 修订次数已用尽: %s 个可修复问题仍存在",

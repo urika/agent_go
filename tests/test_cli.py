@@ -172,6 +172,48 @@ class TestPlanPreflightRepair:
         assert quality["status"] == "passed"
         assert "Plan 预检修复反馈" in mock_generate.call_args.args[4]
 
+    def test_deterministic_mismatch_repairs_without_llm(self, tmp_path):
+        """ISSUE-64：verification_file_mismatch 由确定性修复收敛——自动补 depends_on，
+        不消耗 LLM 修订轮（generate_plan 不被调用），门禁语义不放宽。"""
+        from agent_go.cli import _preflight_repair_plan
+
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        initial = {
+            "overview": "test",
+            "steps": [
+                {"id": "s1", "title": "tests", "files": ["tests/test_x.py"],
+                 "verification": "pytest tests/test_x.py"},
+                {"id": "s2", "title": "docs", "files": ["docs/x.md"],
+                 "verification": "pytest tests/test_x.py"},
+            ],
+        }
+        config = {
+            "behavior": {"plan_preflight_repair_enabled": True, "max_plan_repairs": 1},
+            "skills": {"auto_discover": False},
+        }
+        with patch("agent_go.cli.generate_plan") as mock_generate:
+            result, iteration, history, quality = _preflight_repair_plan(
+                initial,
+                task="test task",
+                repo=tmp_path,
+                config=config,
+                logger=MagicMock(),
+                task_dir=task_dir,
+                skill_plan_context="",
+                spec_context="",
+                initial_docs="",
+                iteration=1,
+            )
+
+        assert mock_generate.call_count == 0          # 确定性修复收敛，不花 LLM 轮次
+        assert result["steps"][1]["depends_on"] == ["s1"]
+        assert len(history) == 1 and history[0].get("deterministic") is True
+        assert iteration == 1
+        assert not any(i["type"] == "verification_file_mismatch"
+                       for i in quality["repairable_issues"])
+        assert quality["status"] != "blocked"
+
 
 class TestCmdRunBaseline:
     """A3 未提交基线处理：cmd_run 启动时的 dirty 检测与处置。"""
