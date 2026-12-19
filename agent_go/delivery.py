@@ -43,6 +43,15 @@ def evaluate_accepted_delivery(meta: dict[str, Any], repo: str | Path | None = N
     if meta.get("high_risk_warnings"):
         reasons.append("high_risk_warning")
 
+    # B 段架构契约门（仅 architecture.mode=blocking 生效；advisory/默认关零影响）
+    try:
+        from .architecture_contract import architecture_gate
+        _arch_ok, _arch_reasons = architecture_gate(meta)
+        if not _arch_ok:
+            reasons.extend(_arch_reasons)
+    except Exception:
+        pass
+
     commit_hashes = meta.get("commit_hashes") or []
     if not commit_hashes:
         commit_hashes = [r.get("commit_hash") for r in results if r.get("commit_hash")]

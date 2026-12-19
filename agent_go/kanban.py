@@ -431,6 +431,7 @@ def create_cards_with_dependencies(specs: list[dict]) -> dict:
                 repo=str(spec.get("repo") or ""),
                 description=str(spec.get("description") or ""),
                 spec_path=str(spec.get("spec_path") or ""),
+                dirty_handling=str(spec.get("dirty_handling") or ""),
             )
         except KanbanError as exc:
             errors.append({"key": key, "error": str(exc)})
@@ -542,7 +543,8 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
                 description: str = "", cron: str = "", spec_path: str = "",
                 depends_on: Optional[list[str]] = None,
                 spec_status: str = "",
-                automation: str = "", origin: str = "", pack: str = "") -> dict:
+                automation: str = "", origin: str = "", pack: str = "",
+                dirty_handling: str = "") -> dict:
     """新建卡片。type/stage/repo/依赖/spec_status 校验失败抛 KanbanError。
 
     `depends_on` 只允许引用**已存在**的卡片（ADR-026 §3.1.1）；需要引用同批尚未创建的
@@ -552,6 +554,9 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
     `origin` 与 `pack` 是卡片契约的新增可选字段（ADR-026 的变更规则；ADR-027 D6）：只在这里写，
     不进 update_card 的白名单——来源是建档事实，不是可改的设置。旧卡片没有这两个键，不回填。
     派发时 `origin` 进子进程环境，`pack` 变成 `--pack`。
+    `dirty_handling` 是脏工作区处置字段（ISSUE-72）：""=默认 fail-safe（脏树中止）、
+    "allow_dirty"＝派生 run 加 --allow-dirty、"baseline"＝加 --baseline。只在这里写不进
+    update 白名单——编排/批量派生时透传给 run，是建档时的处置决策。旧卡无此键＝默认。
     """
     title = (title or "").strip()
     if not title:
@@ -598,6 +603,11 @@ def create_card(title: str, type: str, stage: str = "brainstorm", repo: str = ""
             card["origin"] = origin
         if pack:
             card["pack"] = pack
+        if dirty_handling:
+            if dirty_handling not in ("allow_dirty", "baseline"):
+                raise KanbanError(
+                    f"非法 dirty_handling: {dirty_handling!r}（须为 allow_dirty/baseline 或空）")
+            card["dirty_handling"] = dirty_handling
         _append_history(card, "create", note=f"创建于 {stage}" + (f"（来源 {origin}）" if origin else ""))
         board["cards"].append(card)
         _save_board(board)

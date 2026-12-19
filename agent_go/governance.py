@@ -44,7 +44,7 @@ _ARCH_REVIEW_TEMPLATE = """你是一位独立的架构审查 agent。请审查�
 ## 执行计划（Plan steps）
 
 {steps}
-
+{architecture_context}
 ## 你的输出格式（严格 JSON）
 
 ```json
@@ -54,6 +54,7 @@ _ARCH_REVIEW_TEMPLATE = """你是一位独立的架构审查 agent。请审查�
   "boundaries": ["本任务允许修改的边界，每条一句话"],
   "dependency_direction": ["关键依赖方向约束，每条一句话"],
   "constraints": ["关键约束，如 do_not_touch、接口稳定、性能底线"],
+  "deviations": ["对照架构约束的偏离项，无则空数组"],
   "risks": ["风险项，最多 3 条，无则空数组"]
 }}
 ```
@@ -143,22 +144,36 @@ def _format_steps_for_review(subtasks: list[dict]) -> str:
 
 
 def _load_review_config(config: dict) -> dict:
-    """读取 architecture_review 配置段，兼容扁平与嵌套两种写法。"""
-    cfg = config.get("architecture_review") or {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    return cfg
+    """读取 architecture_review 配置段，兼容扁平与嵌套（verification 下）两种写法。
+
+    DEFAULT_CONFIG / config-schema 将 architecture_review 放在 verification 下，
+    历史调用方也有顶层写法；两者合并，顶层优先。
+    """
+    merged: dict = {}
+    verification = (config or {}).get("verification")
+    if isinstance(verification, dict):
+        nested = verification.get("architecture_review")
+        if isinstance(nested, dict):
+            merged.update(nested)
+    top = (config or {}).get("architecture_review")
+    if isinstance(top, dict):
+        merged.update(top)
+    return merged
 
 
 def architecture_review(task: str, subtasks: list[dict], config: dict,
-                        logger: logging.Logger) -> Optional[dict]:
+                        logger: logging.Logger, *,
+                        architecture_context: str = "") -> Optional[dict]:
     """执行前架构审查：生成最小 Architecture Decision 并产生决策。
 
     fail-open：配置未启用 / LLM 失败 / 解析失败均返回 None，不阻断主流程。
+    `architecture_context`（可选）来自 archmeta arch_contract/v1 的只读约束段；
+    注入 prompt 供逐条对照，不改变架构决策权归属。
 
     Returns:
         {"decision": str, "summary": str, "boundaries": [...],
-         "dependency_direction": [...], "constraints": [...], "risks": [...]}
+         "dependency_direction": [...], "constraints": [...],
+         "deviations": [...], "risks": [...]}
     """
     cfg = _load_review_config(config)
     if not cfg.get("enabled", False):
@@ -171,7 +186,16 @@ def architecture_review(task: str, subtasks: list[dict], config: dict,
         return None
 
     steps_text = _format_steps_for_review(subtasks)
-    prompt = _ARCH_REVIEW_TEMPLATE.format(task=task or "", steps=steps_text)
+    arch_section = ""
+    if architecture_context:
+        arch_ctx = architecture_context.strip()
+        if not arch_ctx.startswith("#"):
+            arch_ctx = (
+                "## 架构契约约束（arch_contract/v1，只读参考；逐条对照，不替代 Task Spec/ADR）\n\n"
+                + arch_ctx)
+        arch_section = "\n\n" + arch_ctx + "\n"
+    prompt = _ARCH_REVIEW_TEMPLATE.format(
+        task=task or "", steps=steps_text, architecture_context=arch_section)
 
     # 独立 API 配置：architecture_review > plan_api（与 readonly_review 模式一致）
     api_cfg = dict(config.get("plan_api", {}) or {})
@@ -219,6 +243,7 @@ def _extract_json_decision(raw: str) -> Optional[dict]:
         "boundaries": list(parsed.get("boundaries", []) or []),
         "dependency_direction": list(parsed.get("dependency_direction", []) or []),
         "constraints": list(parsed.get("constraints", []) or []),
+        "deviations": list(parsed.get("deviations", []) or []),
         "risks": list(parsed.get("risks", []) or []),
     }
 
@@ -369,6 +394,9 @@ def build_traceability_matrix(meta: dict) -> dict[str, Any]:
     }
 
     arch_review = meta.get("architecture_review")
+    arch_contract_meta = meta.get("architecture_contract")
+    if not isinstance(arch_contract_meta, dict):
+        arch_contract_meta = {}
     if isinstance(arch_review, dict):
         arch_compliance = {
             "reviewed": True,
@@ -376,6 +404,13 @@ def build_traceability_matrix(meta: dict) -> dict[str, Any]:
             "summary": arch_review.get("summary", ""),
             "constraints": list(arch_review.get("constraints", []) or []),
             "risks": list(arch_review.get("risks", []) or []),
+            "deviations": list(arch_review.get("deviations", []) or []),
+            "arch_contract_hash": (arch_review.get("arch_contract_hash")
+                                   or arch_contract_meta.get("arch_contract_hash", "")),
+            "arch_contract_version": (arch_review.get("arch_contract_version")
+                                      or arch_contract_meta.get("arch_contract_version", "")),
+            "constraint_sources": list(arch_review.get("constraint_sources")
+                                       or arch_contract_meta.get("constraint_ids") or []),
         }
     else:
         arch_compliance = {
@@ -384,6 +419,10 @@ def build_traceability_matrix(meta: dict) -> dict[str, Any]:
             "summary": "未执行架构审查（architecture_review.enabled=false 或审查失败）",
             "constraints": [],
             "risks": [],
+            "deviations": [],
+            "arch_contract_hash": arch_contract_meta.get("arch_contract_hash", ""),
+            "arch_contract_version": arch_contract_meta.get("arch_contract_version", ""),
+            "constraint_sources": list(arch_contract_meta.get("constraint_ids") or []),
         }
 
     assessment = assess_traceability(meta)

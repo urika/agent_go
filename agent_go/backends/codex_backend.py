@@ -31,6 +31,7 @@ from typing import Optional
 from .base import BackendContext, BaseBackend, SubtaskResult
 from .registry import BackendRegistry
 from ..console import _LazyConsole
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -136,6 +137,8 @@ class CodexBackend(BaseBackend):
         if model:
             cmd += ["--model", model]
         cmd += exec_args
+        # P-5（EXP-ORC）：worker_extra_args["codex"]（与 backends.codex.exec_args 叠加，均为追加语义）
+        cmd += worker_extra_cli_args(ctx.config, "codex", ctx.logger)
         cmd.append(ctx.task_md)
         ctx.logger.info(
             f"[CodexBackend] {ctx.sub_id} 启动 codex exec "

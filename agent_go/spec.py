@@ -131,6 +131,12 @@ class TaskSpec:
     # Spec-Anchored L3（2026-11-20）：顶部 `spec_mode: anchored|off` 声明。空 = 未指定
     # （按 off 处理）。CLI `--spec-mode` 覆盖此值；`--force` 一律 off。见需求 v1.4 §3.1。
     spec_mode: str = ""
+    # I-8/B 段（2026-12-17）：archmeta 架构契约元数据（sdd_pack --emit-metadata 产物）。
+    # 只读参考；未知/缺失时保持空、不阻断。`arch_contract` 可指向 arch_contract/v1
+    # JSON 文件（相对 spec 目录/仓根）或契约 ID；`req_anchor` 为 REQ/AC 追踪链源头。
+    design_ref: str = ""
+    arch_contract: str = ""
+    req_anchor: str = ""
 
     @property
     def is_complete(self) -> bool:
@@ -279,6 +285,17 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         _sm_raw = re.split(r"\s+#", _sm_match.group(1).strip(), maxsplit=1)[0].strip().lower()
         if _sm_raw in ("anchored", "off"):
             spec_mode = _sm_raw
+    # I-8/B 段：架构契约元数据（同剥注释纪律；占位行/仅注释 ⇒ 空）。
+    def _meta_value(field: str) -> str:
+        m = re.search(r"^%s:[ \t]*([^\n]*)" % re.escape(field), text, re.MULTILINE)
+        if not m:
+            return ""
+        raw = re.split(r"\s+#", m.group(1).strip(), maxsplit=1)[0].strip()
+        return raw if raw and not raw.startswith("#") else ""
+
+    design_ref = _meta_value("design_ref")
+    arch_contract = _meta_value("arch_contract")
+    req_anchor = _meta_value("req_anchor")
 
     spec = TaskSpec(
         title=title,
@@ -296,6 +313,9 @@ def parse_spec(text_or_path) -> Optional[TaskSpec]:
         instance_id=instance_id,
         supply_facets=supply_facets,
         spec_mode=spec_mode,
+        design_ref=design_ref,
+        arch_contract=arch_contract,
+        req_anchor=req_anchor,
     )
     return spec
 
@@ -705,6 +725,11 @@ supply_facets:  # 可选。领域/框架 facet（逗号分隔，如：安全, ow
                 # 按此过滤 swe-eval 知识卡投影（approved ∧ 非 stale ∧ facet 匹配），
                 # 分型/模式/卡指针注入 TASK.md。留空 = 不做 facet 过滤（仍走 approved 门）。
                 # 默认关：须在 config.asset_supply 配置三件套路径并显式启用。
+design_ref:  # 可选。archmeta 设计件引用（sdd_pack --emit-metadata 产物；只读元数据）。
+arch_contract:  # 可选。arch_contract/v1 JSON 路径（相对 spec 目录/仓根）或契约 ID。
+                # config.architecture.enabled=true 时读取并注入架构约束/检查单/ABB；
+                # 默认关 fail-open。
+req_anchor:  # 可选。REQ/AC 追踪链源头（如 S-23；sdd_pack --req 产物）。
 
 ## 1. 目标（做什么）*
 

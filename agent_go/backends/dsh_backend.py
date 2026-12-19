@@ -48,6 +48,7 @@ from .base import BackendContext, BaseBackend, SubtaskResult
 from .registry import BackendRegistry
 from ..config import meter_event
 from ..console import _LazyConsole
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -304,16 +305,18 @@ class DSHBackend(BaseBackend):
         # 优先本地 dsh CLI：npx 钉包 0.1.2-rc.1 在 2026-10-21 起秒退 rc=1/0 token
         # （0.2.0-rc.2 生态漂移，见 spec §8 重跑 #2/#3）；本地 ≥0.2.0 用法为
         # `dsh headless "<task>"`（--profile 可省，位置参数即 profile 名）。
+        # P-5（EXP-ORC）：worker_extra_args["dsh"]（插在位置参数 task_md 之前）
+        _extra = worker_extra_cli_args(ctx.config, "dsh", ctx.logger)
         dsh_bin = self._local_bin()
         if dsh_bin:
-            cmd = [dsh_bin, "headless", ctx.task_md]
+            cmd = [dsh_bin, "headless"] + _extra + [ctx.task_md]
         else:
             if not shutil.which("npx"):
                 err = "npx not found on PATH（dsh 需要 Node.js，见 stage13-b8 评估）"
                 ctx.logger.error(f"[DSHBackend] {err}")
                 return SubtaskResult(returncode=127, stderr=err, sandbox_type="dsh",
                                      backend_time=time.time() - start)
-            cmd = ["npx", "-y", DSH_PACKAGE, "--profile", "headless", ctx.task_md]
+            cmd = ["npx", "-y", DSH_PACKAGE, "--profile", "headless"] + _extra + [ctx.task_md]
         readonly = bool(ctx.extra.get("readonly"))
         ctx.logger.info(
             f"[DSHBackend] {ctx.sub_id} 启动 dsh "

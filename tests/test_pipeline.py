@@ -1534,6 +1534,36 @@ class TestHeartbeat:
 
         assert not (task_dir / "heartbeat").exists(), "_stop_heartbeat 应移除 heartbeat 文件"
 
+    def test_start_stop_heartbeat_lease_lifecycle(self, temp_dir, logger):
+        """ISSUE-71：心跳线程写/刷新租约（pid+时间戳），_stop_heartbeat 同步移除。"""
+        import json as _json
+        import os as _os
+        import time as _time
+
+        from agent_go.pipeline import _start_heartbeat, _stop_heartbeat
+        task_dir = temp_dir / "tasks" / "hb-lease"
+        task_dir.mkdir(parents=True)
+        lease_path = task_dir / "lease.json"
+
+        with patch("agent_go.pipeline.HEARTBEAT_INTERVAL", 0.01):
+            stop = _start_heartbeat(task_dir, logger)
+            try:
+                assert lease_path.exists(), "_start_heartbeat 应写入租约"
+                lease = _json.loads(lease_path.read_text(encoding="utf-8"))
+                assert lease["pid"] == _os.getpid(), "租约应记录当前进程 pid"
+                assert isinstance(lease["heartbeat"], (int, float)), "租约应含心跳时间戳"
+                # 周期刷新：人工回拨心跳后等 2 个周期，应被线程刷新回当前时间
+                old = _time.time() - 3600
+                lease["heartbeat"] = old
+                lease_path.write_text(_json.dumps(lease), encoding="utf-8")
+                _time.sleep(0.05)
+                refreshed = _json.loads(lease_path.read_text(encoding="utf-8"))
+                assert refreshed["heartbeat"] > old, "心跳线程应周期刷新租约"
+            finally:
+                _stop_heartbeat(task_dir, stop)
+
+        assert not lease_path.exists(), "_stop_heartbeat 应移除租约（正常退出不留活租约）"
+
 
 @patch("agent_go.notify.notify_event")
 @patch("agent_go.pipeline.subprocess.run")

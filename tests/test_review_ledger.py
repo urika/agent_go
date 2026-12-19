@@ -7,6 +7,9 @@
 仅依赖 agent_go.review_ledger 公开 API（scan_review_events / aggregate）。
 """
 
+import argparse
+import contextlib
+import io
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -371,3 +374,134 @@ class TestRecentPendingTasks:
         """根目录不存在返回 0，不抛异常。"""
         from agent_go.commands.review_ledger import _recent_pending_tasks
         assert _recent_pending_tasks(tmp_path / "no-such", decided_tasks=set()) == 0
+
+
+# ---------------------------------------------------------------- --since 与窄窗口径叠加（sub-sub-1）
+
+
+class TestSinceWindowOverlap:
+    """--since 与 30 天窄窗口径的叠加语义边界（钉死现状行为）。
+
+    实现口径（cmd_review_ledger）：
+    - --since 只过滤**决策事件**（事件 ts_ms 轴）：早于 since 的事件丢弃，
+      无 ts_ms 的事件保留（无法判定先后）；
+    - 30 天窄窗只过滤 **pending_tasks**（meta.json created 轴），与 --since
+      是两条独立的轴，二者不互相收紧/放大；
+    - --all 恢复 pending_tasks 全量口径（不做 30 天 created 过滤），但决策
+      事件仍受 --since 过滤。
+    """
+
+    @staticmethod
+    def _make_task(root, name, created_days_ago, decision_days_ago=None, decider="alice"):
+        """造一个任务目录：meta.json（created=now-created_days_ago）+ 可选决策事件。"""
+        now = datetime.now(timezone.utc)
+        task = root / name
+        task.mkdir(parents=True, exist_ok=True)
+        meta = {"delivery_branch": "agent_go/" + name}
+        if created_days_ago is not None:
+            meta["created"] = (now - timedelta(days=created_days_ago)).isoformat()
+        task.joinpath("meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        if decision_days_ago is not None:
+            event = {"type": "gate_cleared",
+                     "ts": int((now - timedelta(days=decision_days_ago)).timestamp() * 1000),
+                     "data": {"gate_kind": "review", "decision": "approved", "decider": decider}}
+            _write_events(task, [event])
+        return task
+
+    @staticmethod
+    def _run(tmp_path, monkeypatch, since=None, all_tasks=False):
+        """以 json 格式跑 cmd_review_ledger，返回解析后的 stats dict。"""
+        import argparse
+        import agent_go.config as config_mod
+        from agent_go.commands.review_ledger import cmd_review_ledger
+        monkeypatch.setattr(config_mod, "AGENT_GO_DIR", tmp_path)
+        args = argparse.Namespace(since=since, fmt="json", all_tasks=all_tasks)
+        buf = io.StringIO()
+        with pytest.raises(SystemExit) as excinfo:
+            with contextlib.redirect_stdout(buf):
+                cmd_review_ledger(args)
+        assert excinfo.value.code == 0
+        return json.loads(buf.getvalue())
+
+    def test_since_earlier_than_window_start_does_not_widen(self, tmp_path, monkeypatch):
+        """① --since 早于 30 天窗起点：--since 不放大窗口，决策事件全保留。
+
+        3 个决策事件（2/10/60 天前）+ 2 个无决策任务（created 5/60 天前）。
+        --since 取 90 天前（早于 30 天窗起点）：决策事件不受影响（total=3），
+        pending_tasks 仍按 30 天 created 窄口径（仅 1 个近期无决策任务计入）。
+        """
+        self._make_task(tmp_path, "t-2d", created_days_ago=2, decision_days_ago=2)
+        self._make_task(tmp_path, "t-10d", created_days_ago=10, decision_days_ago=10)
+        self._make_task(tmp_path, "t-60d", created_days_ago=60, decision_days_ago=60)
+        self._make_task(tmp_path, "t-pending-new", created_days_ago=5)   # 无决策，窗内
+        self._make_task(tmp_path, "t-pending-old", created_days_ago=60)  # 无决策，窗外
+        since = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+        stats = self._run(tmp_path, monkeypatch, since=since)
+        assert stats["total"] == 3  # 决策事件不受 30 天窗影响，全保留
+        assert stats["pending_tasks"] == 1  # 窄口径：仅 created ≤30 天的 1 个无决策任务
+
+    def test_since_later_than_window_start_tightens_events(self, tmp_path, monkeypatch):
+        """② --since 晚于窗起点：取交集，仅保留 since 之后的决策事件。
+
+        3 个决策事件（2/10/60 天前），--since 取 15 天前：仅 2/10 天前的 2 个
+        事件保留（total=2），60 天前事件被丢弃；pending_tasks 不受影响（窄口径 1）。
+        """
+        self._make_task(tmp_path, "t-2d", created_days_ago=2, decision_days_ago=2)
+        self._make_task(tmp_path, "t-10d", created_days_ago=10, decision_days_ago=10)
+        self._make_task(tmp_path, "t-60d", created_days_ago=60, decision_days_ago=60)
+        self._make_task(tmp_path, "t-pending-new", created_days_ago=5)   # 无决策，窗内
+        self._make_task(tmp_path, "t-pending-old", created_days_ago=60)  # 无决策，窗外
+        since = (datetime.now(timezone.utc) - timedelta(days=15)).strftime("%Y-%m-%d")
+        stats = self._run(tmp_path, monkeypatch, since=since)
+        assert stats["total"] == 2  # 交集：仅 since（15 天前）之后的 2 个决策事件
+        assert stats["pending_tasks"] == 1  # 窄口径不受 --since 影响
+
+    def test_decision_in_window_task_created_outside_still_counted(self, tmp_path, monkeypatch):
+        """③ 决策事件在窗内、任务 created 在窗外：仍计入决策统计（钉死现状）。
+
+        任务 created=40 天前（窗外），但决策事件 5 天前（窗内）。现状实现：
+        30 天窗只过滤 pending_tasks（created 轴），不过滤决策事件（ts 轴），
+        因此该决策事件照常计入 total/by_decision，且任务因已有决策不再进
+        pending_tasks。这是钉死的现状行为（与直觉"窗外任务整体不计"不同）。
+        """
+        self._make_task(tmp_path, "t-old-created", created_days_ago=40, decision_days_ago=5)
+        stats = self._run(tmp_path, monkeypatch, since=None)
+        assert stats["total"] == 1  # 决策事件在窗内即计入，不看任务 created
+        assert stats["by_decision"] == {"approve": 1}
+        assert stats["pending_tasks"] == 0  # 已有决策的任务不进 pending
+
+    def test_since_keeps_no_timestamp_events(self, tmp_path, monkeypatch):
+        """--since 不丢弃无时间戳的决策事件（review.json 兜底且 reviewed_at 非法）。"""
+        task = tmp_path / "t-nots"
+        task.mkdir(parents=True)
+        task.joinpath("meta.json").write_text(json.dumps(
+            {"delivery_branch": "agent_go/t-nots",
+             "created": (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()}),
+            encoding="utf-8")
+        task.joinpath("review.json").write_text(json.dumps(
+            {"decision": "approved", "decider": "bob", "reviewed_at": "not-a-date"}),
+            encoding="utf-8")
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        stats = self._run(tmp_path, monkeypatch, since=since)
+        assert stats["total"] == 1  # 无 ts_ms 的事件保留（无法判定先后）
+        assert stats["by_reviewer"] == {"bob": 1}
+
+    def test_since_with_all_tasks_keeps_event_filter(self, tmp_path, monkeypatch):
+        """--all 恢复 pending_tasks 全量口径，但决策事件仍受 --since 过滤。"""
+        self._make_task(tmp_path, "t-2d", created_days_ago=2, decision_days_ago=2)
+        self._make_task(tmp_path, "t-60d", created_days_ago=60, decision_days_ago=60)
+        self._make_task(tmp_path, "t-pending-old", created_days_ago=60)  # 无决策
+        since = (datetime.now(timezone.utc) - timedelta(days=15)).strftime("%Y-%m-%d")
+        stats = self._run(tmp_path, monkeypatch, since=since, all_tasks=True)
+        assert stats["total"] == 1  # 决策事件仍受 --since 过滤（仅 2 天前事件）
+        assert stats["pending_tasks"] == 2  # 全量口径：新旧无决策任务都计入
+
+    def test_invalid_since_exits_with_error(self, tmp_path, monkeypatch):
+        """--since 非法日期：友好报错，退出码 EX_ERROR=1。"""
+        import agent_go.config as config_mod
+        from agent_go.commands.review_ledger import cmd_review_ledger
+        monkeypatch.setattr(config_mod, "AGENT_GO_DIR", tmp_path)
+        args = argparse.Namespace(since="garbage", fmt="json", all_tasks=False)
+        with pytest.raises(SystemExit) as excinfo:
+            cmd_review_ledger(args)
+        assert excinfo.value.code == 1

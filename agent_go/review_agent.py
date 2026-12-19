@@ -135,6 +135,7 @@ def run_readonly_review(
     config: dict,
     logger: logging.Logger,
     metering_path: Any = None,
+    task_dir: Any = None,
 ) -> Optional[dict]:
     """独立只读审查：黑盒分析失败根因，产出修复方向。
 
@@ -199,6 +200,19 @@ def run_readonly_review(
         failed_outputs=failed_outputs_txt,
         diff=diff,
     )
+
+    # B 段：架构契约只读约束（arch_contract/v1，默认关 fail-open）
+    try:
+        from . import architecture_contract as _arch_contract
+        _arch_ctx = _arch_contract.build_context(
+            config, task_dir=task_dir, section="review",
+            task_text="%s %s" % (subtask.get("title", ""),
+                                 subtask.get("description", "")),
+            subtasks=[subtask])
+        if _arch_ctx:
+            prompt += "\n\n" + _arch_ctx
+    except Exception:
+        pass
 
     # C6 复盘增强（R15）：代理 sent_view 档案摘要——模型实际所见 ≠ 客户端转录，
     # 压缩/注入后的行为复盘以代理档案为准。fail-open：无本地代理/会话未建立 → 跳过。

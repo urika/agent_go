@@ -23,6 +23,7 @@ from .base import BackendContext, BaseBackend, SubtaskResult
 from .registry import BackendRegistry
 from ..config import meter_event
 from ..console import _LazyConsole
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -151,6 +152,8 @@ class PiBackend(BaseBackend):
             cmd += ["--tools", PI_READONLY_TOOLS]
         if ctx.routed_model:
             cmd += ["--model", ctx.routed_model]
+        # P-5（EXP-ORC）：worker_extra_args["pi"]（pi 无 --strict-mcp-config，MCP 关闭面 = --no-mcp）
+        cmd += worker_extra_cli_args(ctx.config, "pi", ctx.logger)
         cmd.append(ctx.task_md)
 
         ctx.logger.info(f"[PiBackend] {ctx.sub_id} 启动 pi (model={ctx.routed_model or 'default'})")

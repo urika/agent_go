@@ -213,6 +213,16 @@ DEFAULT_CONFIG = {
         "max_cards": 10,              # 知识卡供给渲染上限
         "max_patterns": 5,            # validated 模式渲染上限
     },
+    "architecture": {
+        "enabled": False,             # 总开关（默认关 fail-open；I-8/B 段，不随 spec 自动启用）
+        "arch_contract_path": "",     # archmeta 导出的 arch_contract/v1 JSON 路径（空 = 尝试 spec arch_contract/meta）
+        "mode": "advisory",           # advisory=只注入+记录；blocking=契约不可用/审查未通过时交付门阻断
+        "require_review": False,      # blocking 模式下是否要求 architecture_review decision=approved
+        "max_constraints": 20,        # 注入 planner/reviewer 的约束上限
+        "max_checklist": 12,          # 注入 DEG 检查项上限
+        "max_abb": 8,                 # 注入相关 ABB 摘要上限
+        "max_context_chars": 6000,    # 架构上下文最大字符数
+    },
     "fallback": {
         "local_model_url": "http://localhost:4000/v1/chat/completions",
         "local_model_name": "claude-sonnet-4-6",
@@ -257,6 +267,11 @@ DEFAULT_CONFIG = {
         "default": "developer"      # 默认 Agent 类型
     },
     "artifact_dir": None,           # S9-B 产物导出目录；null = 不导出（产物留在 worktree，向后兼容）
+    "lease": {
+        # ISSUE-71 任务租约：stale 心跳超期阈值（分钟）。list/doctor/trust/clean --stale
+        # 共用；判据为「进程已不存在或心跳超期」，安全清理另要求「进程已死且心跳超期」。
+        "stale_minutes": 30,
+    },
     "pipeline": {
         # T09 本地模型自动限流（并发调度原则 2026-09-04 拍板：云端可并行、本地串行）。
         # True（默认）：路由到已验证本地后端（worker_base_url 指向本机且探测确认为本地模型）
@@ -272,6 +287,12 @@ DEFAULT_CONFIG = {
         "hard": "",
     },
     "worker_backend_by_type": {},   # B4 按 agent_type 路由（如 {"explore": "pi"}；优先级高于 by_difficulty）
+    # P-5（EXP-ORC）：按 backend 给 worker CLI 追加旗标；键 = backend 名（claude/pi/codex/opencode/dsh/zcode），
+    # 值 = 追加旗标列表。空 = 现状（不追加）。openhands 为 HTTP 面、agent_loop 无 CLI，不适用。
+    # MCP 关闭面等价旗标：claude "--strict-mcp-config"（只认 --mcp-config 显式 server，用户级注册不可见；
+    # 与 mcp_servers 的 S9-A 注入正交共存）、pi "--no-mcp"。
+    # 例：{"claude": ["--strict-mcp-config"], "pi": ["--no-mcp"]}
+    "worker_extra_args": {},
     # 促销窗口路由：时间窗内且无显式 backend 声明时优先用指定 backend（需本机可用）。
     # 字段：backend / start / end（YYYY-MM-DD 闭区间）/ daily_start / daily_end（HH:MM，支持跨午夜）/ tz_offset（默认 +8）。
     # 例：GLM flash 夜间免费（仅 ZCode 本体）→ {"backend": "zcode", "start": "2026-09-04", "end": "2026-09-20", "daily_start": "23:00", "daily_end": "09:00"}

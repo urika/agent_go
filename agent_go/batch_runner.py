@@ -41,6 +41,7 @@ class BatchItem:
     stage: str = ""
     automation: str = "pending"
     spec_path: str = ""
+    dirty_handling: str = ""   # ISSUE-72：""=fail-safe 默认／allow_dirty／baseline
 
     def as_dict(self) -> Dict[str, Any]:
         return {"card_id": self.card_id, "title": self.title, "repo": self.repo,
@@ -106,7 +107,8 @@ def select_cards(*, stage: str = "implementation", limit: int = 5,
                                repo=repo, task=_card_task_text(card),
                                stage=str(card.get("stage") or ""),
                                automation=str(card.get("automation") or "pending"),
-                               spec_path=str(card.get("spec_path") or "")))
+                               spec_path=str(card.get("spec_path") or ""),
+                               dirty_handling=str(card.get("dirty_handling") or "")))
         if limit and len(items) >= int(limit):
             break
     return items
@@ -156,6 +158,11 @@ def run_batch(items: Sequence[BatchItem], *, dry_run: bool = True, keep_going: b
             continue
         argv = [sys.executable, "-m", "agent_go", "--json", "run", item.repo, item.task,
                 "--yes", "--parallel", str(max(1, int(parallel)))]
+        # ISSUE-72：卡片脏处置字段透传（建卡时定；无字段＝fail-safe 默认不变）
+        if item.dirty_handling == "allow_dirty":
+            argv += ["--allow-dirty"]
+        elif item.dirty_handling == "baseline":
+            argv += ["--baseline"]
         # ADR-026 §3.6 / RI-REQ-016：与 Web dispatch 共用同一份 L1 预检，保证「同一份
         # Spec 走哪条路径结论一致」。通过才传 --spec；不通过按描述派发并留告警
         # （不静默降级、也不让 batch 因同一份 Spec 直接 exit(EX_ERROR)）。

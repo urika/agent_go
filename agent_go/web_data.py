@@ -141,6 +141,8 @@ def api_tasks(include_legacy: bool = False) -> list[dict]:
                 "frozen": bool((meta.get("acceptance") or {}).get("frozen")),
                 "degraded": bool((meta.get("acceptance") or {}).get("degraded")),
             },
+            # ADR-025 交付证据视图入口标识（仅锚定任务显示入口；不读快照文件，保持列表轻量）
+            "spec_anchored": str(meta.get("spec_mode") or "off") == "anchored",
         })
     return sorted(out, key=lambda x: x["mtime"], reverse=True)
 
@@ -217,6 +219,8 @@ def api_task(task_id: str) -> Optional[dict]:
         "goal_adherence": meta.get("goal_adherence") or {},
         # spec-to-test（ADR-012）：验收测试摘要（详情页/列表标识；明细走 /acceptance 端点）
         "acceptance": _acceptance_summary(td, meta),
+        # ADR-025 交付证据视图入口标识（仅锚定任务显示入口）
+        "spec_anchored": str(meta.get("spec_mode") or "off") == "anchored",
     }
 
 

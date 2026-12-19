@@ -26,6 +26,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -298,6 +299,14 @@ def _run_card(card: dict, timeout: int) -> Dict[str, Any]:
 
     argv = [sys.executable, "-m", "agent_go", "--json", "run", repo, text,
             "--yes", "--parallel", "1"]
+    # ISSUE-72：卡片脏处置字段透传（建卡时定，派生 run 继承）——共享工作树的常驻脏
+    # 文件曾令编排派生全灭（fail-safe 中止）；allow_dirty/baseline 由建卡决策，
+    # 这里只透传，不改变无字段卡片的 fail-safe 默认。
+    _dh = str(card.get("dirty_handling") or "")
+    if _dh == "allow_dirty":
+        argv += ["--allow-dirty"]
+    elif _dh == "baseline":
+        argv += ["--baseline"]
     spec = usable_spec_path(card.get("spec_path"), repo, label=str(card.get("id")))
     if spec:
         argv += ["--spec", spec]
@@ -309,6 +318,16 @@ def _run_card(card: dict, timeout: int) -> Dict[str, Any]:
     record: Dict[str, Any] = {
         "task_id": "", "returncode": None, "status": "", "spec_used": bool(spec),
     }
+    # 首派挂起排隐（20261217-002310）：派生输出持久化到 per-card 文件——capture_output
+    # 缓冲会随编排异常退出丢失，挂起现场不可诊断；三种出口（完成/超时/spawn 失败）
+    # 都把可得输出落盘，事后可定位。
+    dispatch_log_dir = AGENT_GO_DIR / "logs" / "orchestrate"
+    try:
+        dispatch_log_dir.mkdir(parents=True, exist_ok=True)
+        dispatch_log_path = dispatch_log_dir / f"{card.get('id') or 'card'}-{int(time.time())}.log"
+        _dispatch_fh = open(dispatch_log_path, "w", encoding="utf-8")
+    except OSError:
+        dispatch_log_path = None
     try:
         if origin:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
@@ -317,16 +336,47 @@ def _run_card(card: dict, timeout: int) -> Dict[str, Any]:
             # 没有来源的卡片，调用形态与整合前一致
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
         stdout, returncode = proc.stdout or "", proc.returncode
-    except subprocess.TimeoutExpired:
-        record.update({"returncode": -1, "status": "timeout"})
+        if dispatch_log_path:
+            _dispatch_fh.write(stdout or "")
+            _dispatch_fh.write(f"\n[exit={returncode}]\n")
+            _dispatch_fh.close()
+    except subprocess.TimeoutExpired as exc:
+        if dispatch_log_path:
+            try:
+                _dispatch_fh.write(str(exc.stdout or "") + f"\n[timeout after {timeout}s]\n")
+                _dispatch_fh.close()
+            except Exception:
+                pass
+        record.update({"returncode": -1, "status": "timeout",
+                       "dispatch_log": str(dispatch_log_path) if dispatch_log_path else ""})
         return record
     except OSError as exc:
+        if dispatch_log_path:
+            try:
+                _dispatch_fh.close()
+            except Exception:
+                pass
         record.update({"returncode": None, "status": "spawn_failed", "error": str(exc)[:200]})
         return record
 
     task_id = _parse_task_id(stdout)
     record["returncode"] = returncode
     record["task_id"] = task_id
+    if returncode not in (0, None):
+        # ISSUE-72：派发失败（常见为准入拒绝，如脏工作区 fail-safe）——原因入卡
+        # history 与 per-card 明细，不再只给汇总（B3 夜间批四卡全灭时无明细可诊断）。
+        _err_tail = ""
+        for _line in reversed((stdout or "").splitlines()):
+            _line = _line.strip()
+            if _line:
+                _err_tail = _line[:200]
+                break
+        record["dispatch_error"] = _err_tail
+        try:
+            kanban.append_history(str(card.get("id") or ""), "dispatch_failed",
+                                  note=f"exit={returncode} {_err_tail}")
+        except Exception:
+            logger.warning("[orchestrate] dispatch_failed 历史写入失败（忽略）")
     if task_id:
         record["status"] = _status_of_task(task_id) or ("failed" if returncode else "unknown")
     else:

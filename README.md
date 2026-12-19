@@ -1,7 +1,7 @@
 # agent_go
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-1864%20passed-green)](tests/)
+[![Tests](https://img.shields.io/badge/tests-4806%20passed-green)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Stdlib Only](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)]()
 
@@ -21,7 +21,7 @@ Give Claude Code a complex task — refactoring auth, upgrading dependencies, ad
 - **Plan cache** — SHA256 cache key + 24h TTL reduces API costs
 - **Interrupt & crash recovery** — SIGINT pauses with `resume`; SIGKILL/abnormal exits rebuild `meta.json` via `recover`
 - **Result review** — `review --task <id>` aggregates per-file diffs with approve/reject decisions; `--deep` adds independent-model analysis
-- **MCP server & client** — expose agent_go as an MCP server (stdio or HTTP/SSE, 6 tools); subtasks can consume tools from external MCP servers (`mcp__{server}__{tool}`)
+- **MCP server & client** — expose agent_go as an MCP server (stdio or HTTP/SSE, 7 tools); subtasks can consume tools from external MCP servers (`mcp__{server}__{tool}`)
 - **Artifact export** — subtasks write deliverables to `__artifacts__/` in their worktree; with `--artifact-dir`, files are exported to your directory before worktree cleanup
 - **Evaluation** — `eval quality/perf/cost/reliability/ux` built-in analytics
 - **Release gate** — `eval gate` keeps legacy `$ / pass` as a diagnostic/regression gate; product KPI is Accepted Delivery and Cost per Accepted Delivery
@@ -162,7 +162,7 @@ agent_go/
 ├── web_server.py        # Web observability platform: tasks/overview/cost/models/config/storage (agent_go web)
 └── lint.py              # AST-based static checks
 agent_go.py               # Entry-point wrapper
-tests/                    # 1569 tests across 61 test files
+tests/                    # 4806 tests across 206 test files
 eval_suite/               # Standard task suite for eval bench (22 tasks + 4 fixtures)
 ```
 
@@ -199,7 +199,7 @@ Config at `~/.agent_go/config.json` (auto-created). See [`config.example.json`](
 ```bash
 pip3 install pytest pytest-mock
 
-pytest tests/              # 1569 tests (~60s)
+pytest tests/              # 4806 tests
 pytest tests/ -q           # Quiet mode
 pytest tests/ -k "not integration"  # Unit tests only
 ```

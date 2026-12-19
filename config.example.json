@@ -163,6 +163,17 @@
     "max_cards": 10,
     "max_patterns": 5
   },
+  "architecture": {
+    "_comment": "架构契约消费（arch_contract/v1，B 段）：读 archmeta 导出的契约 JSON，将架构约束/设计准入检查单/相关 ABB 摘要注入 planner 与 reviewer，并在 meta 记录 arch_contract_hash；默认关 fail-open；mode=blocking 时契约不可用或审查未通过阻断交付",
+    "enabled": false,
+    "arch_contract_path": "",
+    "mode": "advisory",
+    "require_review": false,
+    "max_constraints": 20,
+    "max_checklist": 12,
+    "max_abb": 8,
+    "max_context_chars": 6000
+  },
   "fallback": {
     "local_model_url": "http://localhost:8000/v1/chat/completions",
     "local_model_name": "qwen",
@@ -217,6 +228,10 @@
   },
   "artifact_dir": null,
   "_artifact_note": "S9-B 产物导出目录（如 \"/Users/me/reports\"）。子任务写入 worktree/__artifacts__/ 的文件在任务完成后导出到该目录；null = 不导出（向后兼容）",
+  "lease": {
+    "_comment": "ISSUE-71 任务租约。stale_minutes：stale 心跳超期阈值（分钟），list/doctor/trust/clean --stale 共用；判据为进程已不存在或心跳超期，安全清理另要求进程已死且心跳超期",
+    "stale_minutes": 30
+  },
   "pipeline": {
     "_comment": "T09 本地模型自动限流。local_model_serialize=true（默认）：路由到已验证本地后端的子任务互斥串行，云端路由子任务仍按 --parallel 并行",
     "local_model_serialize": true
@@ -230,6 +245,8 @@
   },
   "_worker_backend_routing_note": "B4 声明式 backend 路由（空 = 不覆盖）。优先级：subtask.backend > worker_backend > worker_backend_by_type > worker_backend_by_difficulty > agent_loop 自动规则 > claude。非 claude 仅 headless 生效。注意不要用 deprecated 的 worker_backends（模型名→base_url 映射）",
   "worker_backend_by_type": {},
+  "worker_extra_args": {},
+  "_worker_extra_args_note": "P-5（EXP-ORC）：按 backend 给 worker CLI 追加旗标（键 = backend 名 claude/pi/codex/opencode/dsh/zcode，值 = 旗标列表）。空 = 现状。MCP 关闭面等价旗标：claude \"--strict-mcp-config\"（只认 --mcp-config 显式 server，用户级注册不可见，与 mcp_servers 注入正交共存）、pi \"--no-mcp\"。例：{\"claude\": [\"--strict-mcp-config\"], \"pi\": [\"--no-mcp\"]}。openhands 为 HTTP 面、agent_loop 无 CLI，不适用。",
   "backend_promo": {},
   "_backend_promo_note": "促销窗口路由（空 = 不启用）。时间窗内且无任何显式 backend 声明时优先使用指定 backend（需本机可用，仅 headless）。字段：backend / start / end（YYYY-MM-DD 闭区间）/ daily_start / daily_end（HH:MM，支持跨午夜如 23:00-09:00）/ tz_offset（默认 8 = 北京时间）。例：GLM flash 夜间免费仅 ZCode 本体 → {\"backend\": \"zcode\", \"start\": \"2026-09-04\", \"end\": \"2026-09-20\", \"daily_start\": \"23:00\", \"daily_end\": \"09:00\"}",
   "worker_models": {

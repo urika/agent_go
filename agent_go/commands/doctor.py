@@ -1,11 +1,12 @@
 """doctor 环境自检子命令（注册器模式 ADR-021，由 cli._discover_subcommands 自动发现）。
 
-五项自检：
+六项自检：
   ① config.json 结构与必填键 plan_api.base_url（硬项）
   ② git 可用 + 当前目录在 git 工作树内（硬项）
   ③ orca 可用性与版本（软项：unavailable 不影响退出码）
   ④ effects 队列 pending 计数（信息项，参照 commands/effects.py 的读取方式）
   ⑤ AGENT_GO_DIR 所在盘剩余空间 <2GB 告警（硬项：告警即失败）
+  ⑥ stale 任务清点（ISSUE-71，软项：只列出不自动删，附安全处置指引）
 
 退出码（agent_go.exit_codes 语义）：硬项全过 EX_OK=0；任一硬项失败 EX_ERROR=1。
 """
@@ -109,8 +110,35 @@ def check_disk(agent_go_dir):
     return "pass", "磁盘剩余 %.2fGB" % free_gb
 
 
+STALE_GUIDANCE = (
+    "处置: agent_go clean --stale（仅标记 stale_aborted，不删目录；"
+    "活任务与 .preserved/.adopted 现场自动跳过）"
+)
+
+
+def check_stale_tasks(agent_go_dir, config_data=None):
+    """ISSUE-71：stale 任务清点（软项，只列出不自动删）。
+
+    判据：记录的进程已不存在或心跳超期（阈值 config.lease.stale_minutes，默认 30）。
+    发现 stale 时 status=warn（不影响退出码），detail 附安全处置指引。
+    """
+    from ..lease import scan_stale_tasks, stale_threshold_minutes
+    cfg = config_data if isinstance(config_data, dict) else {}
+    threshold = stale_threshold_minutes(cfg)
+    try:
+        rows = scan_stale_tasks(agent_go_dir, threshold)
+    except Exception as exc:  # noqa: BLE001 — 巡检项不判硬失败
+        return "warn", "stale 任务扫描失败（忽略）: %s" % exc
+    if not rows:
+        return "pass", "stale任务=0（阈值 %d 分钟）" % threshold
+    ids = ", ".join(r["task_id"] for r in rows[:5])
+    more = " …共%d个" % len(rows) if len(rows) > 5 else ""
+    return "warn", "stale任务=%d: %s%s（阈值 %d 分钟；%s）" % (
+        len(rows), ids, more, threshold, STALE_GUIDANCE)
+
+
 def run_checks(agent_go_dir):
-    """执行五项自检，返回 [{"check", "status", "detail"}, ...]（固定顺序）。"""
+    """执行六项自检，返回 [{"check", "status", "detail"}, ...]（固定顺序）。"""
     results = []
     status, detail, data = _load_config(agent_go_dir)
     results.append({"check": "config", "status": status, "detail": detail})
@@ -122,6 +150,8 @@ def run_checks(agent_go_dir):
     results.append({"check": "effects", "status": status, "detail": detail})
     status, detail = check_disk(agent_go_dir)
     results.append({"check": "disk", "status": status, "detail": detail})
+    status, detail = check_stale_tasks(agent_go_dir, data)
+    results.append({"check": "stale_tasks", "status": status, "detail": detail})
     return results
 
 

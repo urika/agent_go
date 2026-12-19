@@ -261,3 +261,23 @@ class TestLoadSave:
     def test_get_card_invalid_id_raises(self, kb_env):
         with pytest.raises(kb.KanbanError):
             kb.get_card("bad id with spaces")
+
+
+class TestDirtyHandling:
+    """ISSUE-72：卡片脏处置字段（建卡事实，不进 update 白名单）。"""
+
+    def test_create_stores_allow_dirty(self, kb_env):
+        card = kb.create_card(title="t", type="implementation", stage="implementation",
+                              repo=str(kb_env), dirty_handling="allow_dirty")
+        assert card["dirty_handling"] == "allow_dirty"
+
+    def test_create_rejects_unknown_value(self, kb_env):
+        import pytest
+        with pytest.raises(kb.KanbanError):
+            kb.create_card(title="t", type="implementation", stage="implementation",
+                           repo=str(kb_env), dirty_handling="force_cloud")
+
+    def test_absent_key_means_default(self, kb_env):
+        card = kb.create_card(title="t", type="implementation", stage="implementation",
+                              repo=str(kb_env))
+        assert "dirty_handling" not in card

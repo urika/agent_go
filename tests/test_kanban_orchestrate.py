@@ -455,3 +455,36 @@ def test_default_requires_integration(env, monkeypatch):
     # 这里只断言「child 不会在没有集成证明时被启动」
     assert all(item["card_id"] != child["id"] or item.get("status") != "completed"
                for item in result.items)
+
+
+# ── ISSUE-72：脏处置透传 ──────────────────────────────────────────
+
+def test_dirty_handling_passthrough_to_spawn(env, monkeypatch):
+    """卡片 dirty_handling=allow_dirty → 派生 run argv 带 --allow-dirty。"""
+    _card("dirty card", dirty_handling="allow_dirty")
+    captured: list[list[str]] = []
+
+    def fake(argv, capture_output=True, text=True, timeout=None):
+        captured.append(list(argv))
+        return subprocess.CompletedProcess("", 0, "", "")
+
+    monkeypatch.setattr(orch.subprocess, "run", fake)
+    result = orch.orchestrate(yes=True)
+    assert captured, "应有派发发生"
+    assert any("--allow-dirty" in argv for argv in captured)
+    assert result.ran == 1
+
+
+def test_no_dirty_field_keeps_fail_safe_default(env, monkeypatch):
+    """无脏处置字段的卡维持 fail-safe 默认——argv 不带 allow_dirty/baseline。"""
+    _card("plain card")
+    captured: list[list[str]] = []
+
+    def fake(argv, capture_output=True, text=True, timeout=None):
+        captured.append(list(argv))
+        return subprocess.CompletedProcess("", 0, "", "")
+
+    monkeypatch.setattr(orch.subprocess, "run", fake)
+    orch.orchestrate(yes=True)
+    assert captured
+    assert not any(("--allow-dirty" in argv or "--baseline" in argv) for argv in captured)

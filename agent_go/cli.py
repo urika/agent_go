@@ -219,6 +219,8 @@ def _build_parser():
                                help="只清理早于 N 天前的任务目录（保留期清理，S12 失败清理 #3）")
     _clean_parser.add_argument("--fixture-worktrees", action="store_true",
                                help="只清理 eval_suite/fixtures/ 下 fixture 仓库的失效 worktree 注册（ISSUE-38，不删任务目录）")
+    _clean_parser.add_argument("--stale", action="store_true",
+                               help="安全清理 stale 任务（ISSUE-71）：仅标记 stale_aborted，不删目录；活任务与 .preserved/.adopted 现场自动跳过")
 
     # config 子命令
     config_parser = subparsers.add_parser("config", help="View/switch configuration (local/cloud profiles)")
@@ -1414,9 +1416,25 @@ def cmd_run(args=None):
     else:
         task_dir.mkdir(parents=True, exist_ok=True)
 
+    # ISSUE-71：任务租约——启动即写 pid+时间戳到任务目录（覆盖规划阶段窗口：
+    # 心跳线程要到 pipeline 才启动）。进程异常退出后租约遗留为过期租约，
+    # 供 agent_go list / doctor / clean --stale 判定 stale。写失败不阻断。
+    try:
+        from .lease import write_lease
+        write_lease(task_dir)
+    except OSError as _lease_err:
+        console.warning(f"[lease] 租约写入失败（stale 检测回退文件判活）: {_lease_err}")
+
     # Phase 1 配套：结构化计量日志路径
     config["_metering_path"] = str(task_dir / "metering.jsonl")
     config["_task_id"] = task_id
+
+    # 首派挂起排隐（20261217-002310 实机）：execution.log 挂载前移到任务目录创建即生效
+    # ——原挂载点在 planner 之后，计划落盘后→管线前的阶段死寂不可定位。挂载越早，
+    # 预运行各阶段（预算/规格/计划受理）都进执行日志，挂起可定位到阶段。
+    logger = setup_logger(task_id, task_dir)
+    logger.info("=" * 60)
+    logger.info("任务目录已创建（预运行阶段开始）: %s", task_dir)
 
     # S10 成本控制：--max-cost / --budget 开启 L3 任务级熔断（默认关闭）
     # S12-P1 G3：--budget-mode 设置预算策略（strict/degrade/ignore）
@@ -1436,7 +1454,6 @@ def cmd_run(args=None):
         config["cost_control"] = _cc
         logging.getLogger(__name__).info(f"[cost_control] --budget-mode {_budget_mode_flag}（未指定预算，仅设策略）")
 
-    logger = setup_logger(task_id, task_dir)
     logger.info("=" * 60)
     logger.info("任务启动")
     logger.info(f"ID: {task_id}, 任务: {task}, 项目: {repo}")
@@ -1497,6 +1514,8 @@ def cmd_run(args=None):
     spec_do_not_touch: list[str] = []
     spec_req_ids: list[str] = []
     spec_ac_ids: list[str] = []
+    architecture_meta: dict = {}
+    architecture_context = ""
     if spec_path is not None:
         if not spec_path.exists():
             console.error(f"Spec 文件不存在: {spec_path}")
@@ -1614,6 +1633,33 @@ def cmd_run(args=None):
         spec_do_not_touch = extract_do_not_touch(spec_obj.scope)
         if spec_do_not_touch:
             logger.info(f"[spec] do-not-touch 硬约束: {', '.join(spec_do_not_touch[:8])}{'...' if len(spec_do_not_touch) > 8 else ''}")
+
+    # ── B 段：archmeta arch_contract/v1 只读消费（默认关 fail-open）──
+    # 契约路径优先级：config.architecture.arch_contract_path > spec arch_contract > meta。
+    # 渲染的架构约束/检查单/ABB 摘要追加进 planner spec_context；不改架构决策权。
+    try:
+        from . import architecture_contract as _arch_contract
+        _arch_data, _arch_info = _arch_contract.resolve_contract(
+            config, spec_obj=spec_obj,
+            spec_path=str(spec_path) if spec_path else "",
+            task_dir=task_dir, repo=repo)
+        architecture_meta = _arch_info or {}
+        if architecture_meta.get("arch_contract_path"):
+            config["_arch_contract_path"] = architecture_meta["arch_contract_path"]
+        architecture_context = _arch_contract.build_context(
+            config, spec_obj=spec_obj,
+            spec_path=str(spec_path) if spec_path else "",
+            task_dir=task_dir, repo=repo, section="plan", task_text=task,
+            contract=_arch_data, info=architecture_meta)
+        if architecture_context:
+            spec_context = (spec_context + "\n\n" + architecture_context
+                            if spec_context else architecture_context)
+            logger.info(
+                "[architecture_contract] 注入 planner 架构约束: status=%s hash=%s"
+                % (architecture_meta.get("status"),
+                   str(architecture_meta.get("arch_contract_hash") or "")[:12]))
+    except Exception as _ace:
+        logger.debug(f"[architecture_contract] 读取/注入失败（忽略）: {_ace}")
 
     # Plan Mode
     console.print("\n🤖 进入 Plan Mode...")
@@ -1838,9 +1884,18 @@ def cmd_run(args=None):
     architecture_review = None
     try:
         from .governance import architecture_review as _arch_review
-        architecture_review = _arch_review(task, confirmed, config, logger)
+        architecture_review = _arch_review(
+            task, confirmed, config, logger,
+            architecture_context=architecture_context)
     except Exception as _ae:
         logger.debug(f"[governance] 架构审查接入失败（忽略）: {_ae}")
+    if architecture_review is not None:
+        try:
+            from . import architecture_contract as _arch_contract
+            architecture_review = _arch_contract.attach_review_metadata(
+                architecture_review, architecture_meta)
+        except Exception as _arm:
+            logger.debug(f"[architecture_contract] review 元数据附加失败（忽略）: {_arm}")
 
     # spec-to-test（ADR-012）：冻结验收测试（先于 worker 启动；executor 侧注入+重放）
     # 护栏④：provided_dir（评测口径，出题人≠解题人）优先；否则用 Plan 门内人审的草稿。
@@ -1892,6 +1947,15 @@ def cmd_run(args=None):
         # Spec-Anchored（L3）：只有锚定任务才有 spec_hash；off 任务保留旧语义。
         "spec_mode": spec_mode,
         "spec_hash": spec_hash,
+        # B 段（arch_contract/v1）：设计/契约元数据与任务级 pin（空 = 未启用/未配置）
+        "design_ref": (getattr(spec_obj, "design_ref", "") or "").strip() if spec_obj else "",
+        "arch_contract": ((architecture_meta or {}).get("arch_contract_path")
+                          or ((getattr(spec_obj, "arch_contract", "") or "").strip() if spec_obj else "")),
+        "arch_contract_hash": (architecture_meta or {}).get("arch_contract_hash", ""),
+        "arch_contract_version": (architecture_meta or {}).get("arch_contract_version", ""),
+        "arch_contract_status": (architecture_meta or {}).get("status", "disabled"),
+        "req_anchor": (getattr(spec_obj, "req_anchor", "") or "").strip() if spec_obj else "",
+        "architecture_contract": architecture_meta,
         # FR-A11（I-4）：swe-eval 实例绑定 ID（空 = 未绑定；executor 据此注入实例历史卡，resume 生效）
         "instance_id": (getattr(spec_obj, "instance_id", "") or "").strip() if spec_obj else "",
         # I-7（asset-supply/v1）：facet 过滤声明（空 = 不过滤；resume 经 meta 兜底生效）
@@ -1939,6 +2003,13 @@ def cmd_run(args=None):
             "enforced_gates": ["self_dev_core_file_violation"],
             "config_overrides": ["auto_confirm=False", "max_retries<=2", "evaluator=on", "skills=off"],
         }
+    # ISSUE-73①：持久化本次运行的执行语义，供 resume 缺省恢复（显式旗标可覆盖）。
+    # headless：run 侧最终判定值（--yes/--headless 任一即 True）；
+    # worker_backend：config 级实际生效 backend（--worker-backend CLI 覆盖后的值；
+    #   空 = 原任务无显式声明，resume 保持按当前 config 解析不回归）。
+    # 子任务级 backend 字段已随 meta["subtasks"] 持久化，无需重复记录。
+    meta["headless"] = bool(headless)
+    meta["worker_backend"] = str(config.get("worker_backend", "") or "")
     (task_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # repairable_issues 是 blocking_issues + warnings 的类型过滤子集（planning.py），
@@ -2099,7 +2170,8 @@ def cmd_resume(args=None):
     if args and hasattr(args, 'task_id'):
         task_id = args.task_id
         auto_yes = getattr(args, 'yes', False)
-        headless = auto_yes or getattr(args, 'headless', False)
+        # ISSUE-73①：headless 的最终判定移至 meta 加载后（显式旗标 > meta 记录 > 现行缺省），
+        # 此处不再直接判定（原 dead-store：下方 sys.argv 派生处无条件重算覆盖）
         parallel = getattr(args, 'parallel', 1)
         remote_url = getattr(args, 'remote', "")
         preserve_worktrees = getattr(args, 'preserve_worktrees', False) or None
@@ -2219,6 +2291,19 @@ def cmd_resume(args=None):
 
     auto_yes = "--yes" in sys.argv or "-y" in sys.argv
     headless = auto_yes or "--headless" in sys.argv
+    # ISSUE-73①：resume 恢复原任务执行语义，优先级 显式旗标 > meta 记录 > 现行缺省。
+    # 上方一行是现行缺省（旧任务 meta 无记录时原样生效，不回归）；
+    # 显式传 --headless/--yes 时保持 True 不被 meta 覆盖；两者都未传且 meta 有记录时，
+    # 缺省恢复原任务 headless 语义（pi headless 任务不再静默回退交互 claude）。
+    if not headless and "headless" in meta:
+        headless = bool(meta["headless"])
+        logger.info(f"[resume] 恢复原任务 headless 语义: {headless}")
+    # 原任务实际生效的 worker_backend（resume 无 --worker-backend 旗标，meta 是唯一恢复源；
+    # 空记录 = 原任务无显式声明，保持按当前 config 解析）
+    _meta_worker_backend = str(meta.get("worker_backend") or "").strip()
+    if _meta_worker_backend:
+        config["worker_backend"] = _meta_worker_backend
+        logger.info(f"[resume] 恢复原任务 worker_backend: {_meta_worker_backend}")
     parallel = 1
     remote_url = ""
     # 如果从 sys.argv 解析（非 args 模式）
@@ -2450,8 +2535,12 @@ def cmd_list() -> None:
     if not tasks:
         console.print("暂无任务")
         return
+    # ISSUE-71：stale 检测（进程已死或心跳超期，阈值 lease.stale_minutes 默认 30）
+    from .lease import stale_info, stale_threshold_minutes
+    _threshold = stale_threshold_minutes()
     console.print(f"{'任务ID':<26} {'状态':<12} {'子任务':<8} {'参考文档':<12} {'描述'}")
     console.sep("─", 90)
+    _stale_ids: list[str] = []
     for t in tasks:
         meta_path = t / "meta.json"
         if not meta_path.exists():
@@ -2460,7 +2549,18 @@ def cmd_list() -> None:
         status = task_status(meta)
         icon = {"completed": "🟢", "aborted": "🟡", "failed": "🔴", "cancelled": "⏹️"}.get(status, "⚪")
         docs = ",".join(meta.get("reference_docs", []))[:15]
-        console.print(f"{t.name:<25} {icon} {status:<10} {len(meta.get('subtasks',[])):<8} {docs:<12} {meta.get('task','')[:30]}")
+        _info = stale_info(t, _threshold)
+        _stale_mark = " ⚠️stale" if (_info["candidate"] and _info["stale"]) else ""
+        if _stale_mark:
+            _stale_ids.append(t.name)
+        console.print(f"{t.name:<25} {icon} {status:<10}{_stale_mark} {len(meta.get('subtasks',[])):<8} {docs:<12} {meta.get('task','')[:30]}")
+    if _stale_ids:
+        console.print("")
+        console.warning(f"⚠ 发现 {len(_stale_ids)} 个 stale 任务（宿主进程已死或心跳超期 >{_threshold} 分钟，仅标注不自动处置）:")
+        for _tid in _stale_ids:
+            console.print(f"  {_tid}")
+        console.print("  安全处置: agent_go clean --stale（仅标记 stale_aborted，不动现场；")
+        console.print("            .preserved/.adopted 现场与活任务自动跳过；删除目录仍走 agent_go clean）")
 
 def cmd_show(args=None):
     if args and hasattr(args, 'task_id'):
@@ -2626,6 +2726,16 @@ def _show_task_review(task_id: str, approve: bool = False, reject: bool = False,
 
     subtasks = meta.get("subtasks", [])
     results = meta.get("results", [])
+
+    # B 段：架构契约只读约束（deep review / readonly review 使用；默认关 fail-open）
+    arch_review_context = ""
+    try:
+        from . import architecture_contract as _arch_contract
+        arch_review_context = _arch_contract.build_context(
+            config, meta=meta, task_dir=task_dir, section="review",
+            task_text=meta.get("task", ""), subtasks=subtasks)
+    except Exception:
+        arch_review_context = ""
 
     # 读取每个子任务的结果
     subtask_map = {s["id"]: s for s in subtasks}
@@ -2793,16 +2903,18 @@ def _show_task_review(task_id: str, approve: bool = False, reject: bool = False,
                     continue
                 # 获取 repo 路径构建审查 prompt
                 review_prompt = (
-                    f"你是一位资深代码审查者。请审查以下 git diff 变更。\n\n"
+                    "你是一位资深代码审查者。请审查以下 git diff 变更。\n\n"
                     f"### 子任务: {title} ({sid})\n"
                     f"### 任务描述: {st.get('description', '')[:200]}\n\n"
                     f"### git diff:\n```diff\n{diff[:3000]}\n```\n\n"
-                    f"请评估：\n"
-                    f"1. 代码是否正确实现了需求？\n"
-                    f"2. 是否有潜在的 bug、安全问题或性能问题？\n"
-                    f"3. 代码风格是否与现有代码一致？\n"
-                    f"4. 是否有更好的实现方式？\n\n"
-                    f"对每个问题分别回答「通过」或「需改进」，并附上具体说明。"
+                    + (f"{arch_review_context}\n\n"
+                       if arch_review_context else "")
+                    + "请评估：\n"
+                    "1. 代码是否正确实现了需求？\n"
+                    "2. 是否有潜在的 bug、安全问题或性能问题？\n"
+                    "3. 代码风格是否与现有代码一致？\n"
+                    "4. 是否有更好的实现方式？\n\n"
+                    "对每个问题分别回答「通过」或「需改进」，并附上具体说明。"
                 )
                 from .router import resolve_provider, ProviderConfig, call_with_role
                 _route = resolve_provider("reviewer", config)
@@ -4495,6 +4607,28 @@ def cmd_clean(args=None) -> None:
         _prune_fixture_repo_worktrees()
         return
 
+    # ISSUE-71：--stale → 安全清理路径：仅处置「进程已死且心跳超期」的任务，
+    # 归档标记（stale_aborted）不删目录；活任务与 .preserved/.adopted 现场一律跳过。
+    # 标记不删数据，无需交互确认；删除目录仍走下方既有确认流程。
+    if getattr(args, "stale", False):
+        from .lease import cleanup_stale_tasks, stale_threshold_minutes
+        _threshold = stale_threshold_minutes()
+        result = cleanup_stale_tasks(AGENT_GO_DIR, threshold_minutes=_threshold)
+        console.print(f"stale 清理（阈值 {_threshold} 分钟，扫描 {result['scanned']} 个任务）:")
+        for _tid in result["marked"]:
+            console.print(f"  已标记 stale_aborted: {_tid}")
+        for _tid in result["skipped_preserved"]:
+            console.print(f"  跳过（.preserved/.adopted 现场）: {_tid}")
+        if result["skipped_live"]:
+            console.print(f"  跳过活任务/心跳未超期: {result['skipped_live']} 个")
+        if result["already_marked"]:
+            console.print(f"  已是 stale（幂等跳过）: {result['already_marked']} 个")
+        if not (result["marked"] or result["skipped_preserved"] or result["skipped_live"] or result["already_marked"]):
+            console.print("  无 stale 任务")
+        if result["marked"]:
+            console.print("说明: 标记后任务不再计入 trust 统计；目录保留，确认无用后可用 agent_go clean --older-than N 删除。")
+        return
+
     tasks = sorted(AGENT_GO_DIR.glob("task-*"))
     if not tasks:
         console.print("暂无任务")
@@ -5502,6 +5636,11 @@ def cmd_trust(args=None) -> None:
                 real_dirs.append(d)
         task_dirs = real_dirs
 
+    # ISSUE-71：排除 stale 任务（进程已死/心跳超期的僵尸 EXECUTING 污染样本统计）。
+    # 含已标记 stale_aborted 的任务与当前判据命中的任务。
+    from .lease import exclude_stale_task_dirs
+    task_dirs, _stale_excluded = exclude_stale_task_dirs(task_dirs)
+
     _judgment_window = 14 * 2 + 7
     r = compute_trust_metrics(task_dirs, recent_window=window,
                               judgment_window_days=_judgment_window)
@@ -5511,6 +5650,7 @@ def cmd_trust(args=None) -> None:
     if bool(getattr(args, "json_mode", False)):
         _con.force(json.dumps({"scope": "all" if include_bench else "real",
                                "task_count": len(task_dirs),
+                               "excluded_stale": len(_stale_excluded),
                                "recent_window": window,
                                **r,
                                "post_delivery_rework": rework,
@@ -5524,6 +5664,8 @@ def cmd_trust(args=None) -> None:
     _con.sep("─", 62)
     _win = "全部" if not window else f"最近 {window}"
     _con.title(f"🛡 信任指标（{'全部任务' if include_bench else '真实任务'} {len(task_dirs)} 个，{_win}）")
+    if _stale_excluded:
+        _con.print(f"  （已排除 {len(_stale_excluded)} 个 stale 任务，ISSUE-71：agent_go list 查看 / agent_go clean --stale 处置）")
     _con.print(f"  审查后修改率: {_pct(r['review_modification_rate'])}"
                f"  （显式 review，{r['reviewed_tasks']} 个决策）")
     _con.print(f"  交付后返工率: {_pct(rework['post_delivery_rework_rate'])}"

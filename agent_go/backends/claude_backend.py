@@ -12,6 +12,7 @@ from .registry import BackendRegistry
 from ..agents import get_claude_command
 from ..console import _LazyConsole
 from ..subtask import _run_headless
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -114,18 +115,21 @@ class ClaudeBackend(BaseBackend):
         agent = ctx.agent
         greywall_bin = shutil.which("greywall")
 
+        # P-5（EXP-ORC）：worker_extra_args["claude"]（交互路径与 headless 同源；降级路径同样携带）
+        _extra = worker_extra_cli_args(ctx.config, "claude", ctx.logger)
+
         if agent:
-            claude_cmd = get_claude_command(agent, worktree, headless=False)
+            claude_cmd = get_claude_command(agent, worktree, headless=False) + _extra
         else:
             # 观察期策略同 agents.py：--watch 全放行全记录
-            claude_cmd = (["greywall", "--watch", "--"] if greywall_bin else []) + ["claude", str(worktree)]
+            claude_cmd = (["greywall", "--watch", "--"] if greywall_bin else []) + ["claude", str(worktree)] + _extra
 
         try:
             result = subprocess.run(claude_cmd, env=env, cwd=str(worktree))
             sandbox_type = "greywatch" if greywall_bin else "native"
         except FileNotFoundError:
             _console.warning("Greywall 未安装，降级原生")
-            result = subprocess.run(["claude", str(worktree)], env=env, cwd=str(worktree))
+            result = subprocess.run(["claude", str(worktree)] + _extra, env=env, cwd=str(worktree))
             sandbox_type = "native"
 
         return SubtaskResult(

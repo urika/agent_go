@@ -4,6 +4,12 @@
 的 `/` / `/index.html` 路由原样返回。另提供只读依赖图视图（ISSUE-72 拆分切面）：
 ``render_deps_graph_page()`` 组合 model/render/style 三个切面模块，内联样式输出
 完整 HTML 页面；看板页头部提供 `/deps-graph` 入口链接。
+
+另含交付证据只读视图（ADR-025 Spec-Anchored 交付门投影，H-A API 的 UI 缺口）：
+任务列表/详情页为锚定任务提供「📦 交付证据」入口，展开后按任务拉取
+`/api/tasks/<id>/delivery-evidence` 渲染锚定状态徽标、AC 证据进度、scope 变更
+计数、交付证据明细（commit/时间）与 gate_failures 逐条红色列表（纯前端，
+无新后端端点）。
 """
 
 from agent_go.web_frontend_deps_model import normalize_deps_graph
@@ -250,6 +256,27 @@ _SPA_HTML = """<!DOCTYPE html>
   .cmp-dot.dot-red { background:#f85149; }
   .cmp-dot.dot-yellow { background:#d29922; }
   .cmp-dot.dot-gray { background:#6e7681; }
+  /* 交付证据只读视图（ADR-025 Spec-Anchored 交付门投影） */
+  .ev-badges { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+  .ev-badge { display:inline-block; padding:2px 10px; border-radius:12px; font-size:12px;
+              background:var(--panel); border:1px solid var(--border); }
+  .ev-badge.ev-ok { color:var(--green); border-color:var(--green); }
+  .ev-badge.ev-bad { color:var(--red); border-color:var(--red); }
+  .ev-ac { margin:8px 0; font-size:13px; }
+  .ev-ac-bar { height:6px; background:var(--border); border-radius:3px;
+               margin-top:4px; max-width:320px; }
+  .ev-ac-fill { height:100%; background:var(--blue); border-radius:3px; }
+  .ev-scope { font-size:13px; margin:6px 0; }
+  .ev-detail { font-size:13px; margin:6px 0; }
+  .ev-table { border-collapse:collapse; font-size:12px; margin:6px 0; }
+  .ev-table td { padding:3px 10px 3px 0; border-bottom:1px solid var(--border); }
+  .ev-table td:first-child { color:var(--dim); }
+  .ev-fails { margin-top:10px; }
+  .ev-fail { color:var(--red); font-size:13px; padding:2px 0;
+             font-family:"SF Mono",Menlo,Consolas,monospace; }
+  .ev-fails-ok { color:var(--green); font-size:13px; margin-top:10px; }
+  .ev-link { color:var(--blue); text-decoration:none; }
+  .ev-link:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
@@ -496,14 +523,25 @@ function renderTasks() {
       '<td>'+t.completed+'/'+t.failed+(t.blocked?'/⛔'+t.blocked:'')+'</td>'+
       '<td>'+fmtCost(t.cost_usd)+'</td>'+
       '<td>'+fmtDur(t.total_elapsed_sec)+'</td>'+
+      '<td>'+(t.spec_anchored
+        ? '<a class="ev-link" href="#" data-ev="'+esc(t.id)+'" title="交付证据（ADR-025 锚定任务）">📦 证据</a>'
+        : '')+'</td>'+
       '</tr>';
   }).join('');
   document.getElementById('mainView').innerHTML = runForm +
     '<table><thead><tr><th>对比</th><th>状态</th><th>任务 ID</th><th>描述</th>'+
-    '<th>子任务</th><th>完成/失败</th><th>成本</th><th>耗时</th></tr></thead>'+
+    '<th>子任务</th><th>完成/失败</th><th>成本</th><th>耗时</th><th>交付证据</th></tr></thead>'+
     '<tbody>'+rows+'</tbody></table>';
   document.querySelectorAll('.task-row').forEach(row => {
     row.addEventListener('click', () => toggleTask(row.dataset.id, row));
+  });
+  // 交付证据入口（仅锚定任务）：事件委托，避免内联 onclick 引号转义问题
+  document.querySelectorAll('[data-ev]').forEach(el => {
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      openEvidencePanel(el.dataset.ev);
+    });
   });
   bindCompareChecks();
   bindRunForm();
@@ -576,6 +614,10 @@ async function toggleTask(id, row) {
     const data = await api('/api/tasks/'+encodeURIComponent(id));
     td.innerHTML = '<div id="pendingCard"></div>' + taskOpsBar(id, data.status, data.managed) +
       renderTaskDetail(data) +
+      (data.spec_anchored
+        ? '<div class="op-bar"><a class="ev-link" href="#" id="evEntry" data-evdetail="'+esc(id)+'" title="交付证据（ADR-025 锚定任务）">📦 交付证据</a></div>'
+        : '') +
+      '<div class="review-panel" id="evPanel" style="display:none"></div>' +
       '<div class="review-panel" id="reviewPanel"><div class="loading">加载审批台…</div></div>' +
       '<div class="review-panel" id="notesPanel"><div class="loading">加载备注…</div></div>';
     bindDetailEvents(id, tr);
@@ -1048,7 +1090,114 @@ function renderTaskDetail(d) {
     '</div>'+humilityHtml+'<div style="margin-top:12px">'+items+'</div>';
 }
 
+// ── 交付证据只读视图（ADR-025 Spec-Anchored 交付门投影；纯前端，无新后端）──
+// 数据源：GET /api/tasks/<id>/delivery-evidence（web_ops.api_delivery_evidence）。
+// 渲染：锚定状态徽标（spec_mode/spec_hash/gate_ok）、AC 进度（declarations 对
+// evidence 比）、scope 变更计数、交付证据明细（commit/时间）、gate_failures 逐条红色。
+
+function evBadge(label, ok) {
+  return '<span class="ev-badge '+(ok?'ev-ok':'ev-bad')+'">'+esc(label)+'</span>';
+}
+
+function renderEvidencePanel(d) {
+  if (!d || typeof d !== 'object') return '<div class="err">证据数据不可用</div>';
+  const gateOk = d.gate_ok === true;
+  const fails = Array.isArray(d.gate_failures) ? d.gate_failures : [];
+  // 锚定状态徽标：gate_ok + spec_mode + snapshot + trace
+  const badges =
+    '<div class="ev-badges">'+
+    evBadge(gateOk ? '✅ 交付门通过' : '❌ 交付门未通过', gateOk)+
+    evBadge('spec_mode: '+esc(d.spec_mode||'—'), d.spec_mode === 'anchored')+
+    evBadge('snapshot '+(d.snapshot_ok ? '✅' : '❌'), d.snapshot_ok === true)+
+    evBadge('trace '+(d.trace_status === 'complete' ? '✅ complete' : '⚠ '+esc(d.trace_status||'—')), d.trace_status === 'complete')+
+    '</div>';
+  // spec_hash 短显（完整值 title 悬停）
+  const hashLine = d.spec_hash
+    ? '<div class="dim" title="'+esc(d.spec_hash)+'">spec_hash: '+esc(String(d.spec_hash).slice(0,12))+'…</div>'
+    : '';
+  // AC 进度：declarations 对 evidence 比
+  const decl = Number(d.ac_declarations) || 0;
+  const evid = Number(d.ac_evidence) || 0;
+  const pct = decl > 0 ? Math.min(100, Math.round(evid / decl * 100)) : 0;
+  const ac =
+    '<div class="ev-ac">AC 证据进度: <b>'+evid+' / '+decl+'</b>（'+pct+'%）'+
+    '<div class="ev-ac-bar"><div class="ev-ac-fill" style="width:'+pct+'%"></div></div></div>';
+  // scope 变更计数
+  const scope =
+    '<div class="ev-scope">scope: '+esc(d.scope_status||'—')+
+    ' · 变更路径 <b>'+ (Number(d.scope_changed_paths)||0) +'</b> 个</div>';
+  // 交付证据明细（commit/时间）
+  const ev = d.delivery_evidence && typeof d.delivery_evidence === 'object' ? d.delivery_evidence : null;
+  let detail;
+  if (ev) {
+    const rows = [
+      ['状态', esc(d.delivery_evidence_status||'—')],
+      ['route', esc(ev.route||'—')],
+      ['delivery_branch', esc(ev.delivery_branch||'—')],
+      ['delivery_commit', '<span style="font-family:Menlo,Consolas,monospace">'+esc(ev.delivery_commit||'—')+'</span>'],
+      ['recorded_at', esc(ev.recorded_at||'—')],
+    ];
+    if (ev.pr_head_sha) rows.push(['pr_head_sha', '<span style="font-family:Menlo,Consolas,monospace">'+esc(ev.pr_head_sha)+'</span>']);
+    if (ev.pr_base) rows.push(['pr_base', esc(ev.pr_base)]);
+    if (ev.attempt_id) rows.push(['attempt_id', esc(ev.attempt_id)]);
+    detail = '<div class="ev-detail">📦 交付证据明细（'+esc(d.delivery_evidence_status||'—')+'）</div>'+
+      '<table class="ev-table">'+rows.map(r => '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>').join('')+'</table>';
+  } else {
+    detail = '<div class="ev-detail">📦 交付证据：暂无记录（status: '+esc(d.delivery_evidence_status||'missing')+'）</div>';
+  }
+  // gate_failures 逐条红色
+  const failBlock = fails.length
+    ? '<div class="ev-fails">交付门失败项（'+fails.length+'）：'+
+      fails.map(f => '<div class="ev-fail">❌ '+esc(f)+'</div>').join('')+'</div>'
+    : '<div class="ev-fails-ok">✅ 无交付门失败项</div>';
+  return badges + hashLine + ac + scope + detail + failBlock;
+}
+
+async function loadEvidencePanel(taskId, panel) {
+  if (!panel) return;
+  panel.innerHTML = '<div class="section-title">📦 交付证据（只读）</div><div class="loading">加载交付证据…</div>';
+  let d;
+  try {
+    d = await api('/api/tasks/'+encodeURIComponent(taskId)+'/delivery-evidence');
+  } catch (e) {
+    panel.innerHTML = '<div class="section-title">📦 交付证据（只读）</div><div class="err">'+esc(e.message)+'</div>';
+    return;
+  }
+  panel.innerHTML = '<div class="section-title">📦 交付证据（只读）</div>' + renderEvidencePanel(d);
+}
+
+function toggleEvidencePanel(taskId) {
+  const panel = document.getElementById('evPanel');
+  if (!panel) return;
+  if (panel.style.display === 'none') {
+    panel.style.display = '';
+    loadEvidencePanel(taskId, panel);
+  } else {
+    panel.style.display = 'none';
+  }
+}
+
+async function openEvidencePanel(taskId) {
+  // 任务列表「📦 证据」入口：切到任务视图、展开对应任务行并打开证据面板
+  switchView('tasks');
+  await new Promise(r => setTimeout(r, 300));  // 等列表渲染
+  const row = document.querySelector('.task-row[data-id="'+taskId+'"]');
+  if (!row) return;
+  const existing = document.querySelector('.task-detail[data-id="'+taskId+'"]');
+  if (!existing) toggleTask(taskId, row);
+  await new Promise(r => setTimeout(r, 400));  // 等详情加载
+  toggleEvidencePanel(taskId);
+}
+
 function bindDetailEvents(taskId, tr) {
+  // 交付证据入口（仅锚定任务）：事件委托，避免内联 onclick 引号转义问题
+  tr.querySelectorAll('[data-evdetail]').forEach(el => {
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      toggleEvidencePanel(el.dataset.evdetail);
+    });
+  });
   tr.querySelectorAll('.abtn').forEach(btn => {
     btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();

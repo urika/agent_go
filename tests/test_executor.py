@@ -257,6 +257,42 @@ class TestRunSubtask:
         assert result["summary"] == "无文件变更"
 
     @patch("agent_go.executor.load_agent_type", return_value=None)
+    @patch("agent_go.backends.claude_backend._run_headless")
+    @patch("subprocess.run")
+    @patch("agent_go.executor._worktree_create")
+    def test_no_changes_commit_hash_empty(self, mock_wt_create, mock_subprocess,
+                                          mock_headless, mock_load_agent,
+                                          temp_repo, task_dir, fast_logger,
+                                          basic_subtask):
+        """ISSUE-73②：无变更时 commit_hash 必须为空（不得把 base HEAD 记成 commit）。
+
+        实测绕过（task-20261218-230214）：无变更时 HEAD 即 base，旧逻辑 git_ok 即取
+        HEAD 记成 commit_hash → pipeline 的 empty_delivery_no_commits 守卫误判
+        「有 commit」→ 零内容交付（空 diff DELIVERY_READY 分支）绕过兜底。
+        """
+        mock_wt_create.return_value = (True, "")
+        mock_headless.return_value = make_subprocess_mock(returncode=0)
+
+        def subprocess_side_effect(args, **kwargs):
+            cmd_str = " ".join(args) if isinstance(args, list) else str(args)
+            if "status" in cmd_str and "--porcelain" in cmd_str:
+                return make_subprocess_mock(stdout="")
+            if "diff" in cmd_str and "--stat" in cmd_str:
+                return make_subprocess_mock(stdout="")
+            return make_subprocess_mock(stdout="a0d9b98fakebasesha")
+
+        mock_subprocess.side_effect = subprocess_side_effect
+
+        result = run_subtask("test-task", basic_subtask, temp_repo, task_dir,
+                             fast_logger, headless=True)
+
+        assert result["status"] == "no_changes"
+        assert not result.get("commit_hash"), (
+            "无变更时 commit_hash 应为空（base HEAD 不是 worker 提交），"
+            f"实际: {result.get('commit_hash')}"
+        )
+
+    @patch("agent_go.executor.load_agent_type", return_value=None)
     @patch("agent_go.executor.collect_change_stats")
     @patch("agent_go.backends.claude_backend._run_headless")
     @patch("subprocess.run")

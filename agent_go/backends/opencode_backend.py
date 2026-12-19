@@ -42,6 +42,7 @@ from .base import BackendContext, BaseBackend, SubtaskResult
 from .registry import BackendRegistry
 from ..config import meter_event
 from ..console import _LazyConsole
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -270,6 +271,8 @@ class OpenCodeBackend(BaseBackend):
         # 修复指令（ctx.task_md 含验证失败详情）作为新消息追加，省冷启动重读 token。
         if ctx.resume_session:
             cmd += ["--session", ctx.resume_session]
+        # P-5（EXP-ORC）：worker_extra_args["opencode"]
+        cmd += worker_extra_cli_args(ctx.config, "opencode", ctx.logger)
         cmd.append(ctx.task_md)
 
         ctx.logger.info(

@@ -187,6 +187,48 @@ class TestJsonOutput:
         payload = json.loads(capsys.readouterr().out)
         assert payload["ok"] is True
         names = [c["check"] for c in payload["checks"]]
-        assert names == ["config", "git", "orca", "effects", "disk"]
+        assert names == ["config", "git", "orca", "effects", "disk", "stale_tasks"]
         for item in payload["checks"]:
             assert set(item) == {"check", "status", "detail"}
+
+
+# ── ⑥ stale 任务清点（ISSUE-71，软项） ───────────────────────
+
+
+class TestStaleTasksCheck:
+    def _stale_task(self, tmp_path, task_id):
+        """造一个 stale 任务：EXECUTING + 租约 pid 已死 + 心跳 2h 前冻结。"""
+        import os
+        import subprocess
+        import time as _time
+        from agent_go import lease as lease_mod
+        td = tmp_path / task_id
+        td.mkdir()
+        (td / "meta.json").write_text(json.dumps({
+            "task_id": task_id, "status": "EXECUTING", "status_schema_version": 1,
+        }), encoding="utf-8")
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        lease_mod.write_lease(td, pid=dead.pid)
+        old = _time.time() - 2 * 3600
+        os.utime(td / "lease.json", (old, old))
+        lp = td / "lease.json"
+        data = json.loads(lp.read_text(encoding="utf-8"))
+        data["heartbeat"] = old
+        lp.write_text(json.dumps(data), encoding="utf-8")
+        return td
+
+    def test_no_stale_pass(self, env):
+        _write_config(env.tmp, VALID_CONFIG)
+        row = _status(doctor_mod.run_checks(env.tmp), "stale_tasks")
+        assert row["status"] == "pass"
+        assert "stale任务=0" in row["detail"]
+
+    def test_stale_warn_soft_exit_0(self, env):
+        _write_config(env.tmp, VALID_CONFIG)
+        self._stale_task(env.tmp, "task-zombie")
+        row = _status(doctor_mod.run_checks(env.tmp), "stale_tasks")
+        assert row["status"] == "warn"
+        assert "task-zombie" in row["detail"]
+        assert "clean --stale" in row["detail"]
+        assert _run_doctor() == 0  # 软项不影响退出码

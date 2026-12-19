@@ -5,7 +5,6 @@
 config.example.json 漂移防线、以及真仓投影冒烟（路径缺席时 skip）。
 """
 
-import ast
 import json
 import os
 from pathlib import Path
@@ -14,10 +13,11 @@ import pytest
 
 from agent_go import supply_consumer as sc
 from agent_go.config import DEFAULT_CONFIG
+from tests._contract_loader import load_provider_module
 
 _REAL_WIKI_EXPORT = Path(os.environ.get(
-    "SWE_EVAL_WIKI_EXPORT",
-    "/Users/jinsongwang/APP/swe-eval/results/quality/wiki-export/wiki-cards.jsonl",
+    "SUPPLY_WIKI_EXPORT",
+    "/opt/supply-samples/wiki-cards.jsonl",
 ))
 
 
@@ -367,10 +367,10 @@ class TestConfigDrift:
 
 
 class TestRealProjectionSmoke:
-    """真仓投影冒烟：schema 事实源＝swe-eval wiki-export 实样（缺席 skip）。"""
+    """真仓投影冒烟：schema 事实源＝本地导出样例（缺席 skip）。"""
 
     @pytest.mark.skipif(not _REAL_WIKI_EXPORT.is_file(),
-                        reason="swe-eval wiki-export 投影不在本机")
+                        reason="导出样例投影不在本机")
     def test_schema_and_approval_gate(self):
         cards = sc.load_wiki_cards(_REAL_WIKI_EXPORT)
         assert cards, "投影件存在但无有效行"
@@ -385,53 +385,31 @@ class TestRealProjectionSmoke:
 
 
 SUPPLY_ROUTER_PATH = os.environ.get(
-    "SWE_EVAL_SUPPLY_ROUTER",
-    "/Users/jinsongwang/APP/swe-eval/scripts/supply_router.py",
+    "SUPPLY_ROUTER_SCRIPT",
+    "/opt/supply-samples/supply_router.py",
 )
 
 
 def _load_authority_type_notes():
-    """从 supply_router.py 源码文本解析 TYPE_NOTES 字面量（不 import/exec）。"""
-    text = Path(SUPPLY_ROUTER_PATH).read_text(encoding="utf-8")
-    start = text.find("TYPE_NOTES = {")
-    assert start != -1, f"{SUPPLY_ROUTER_PATH} 中未找到 TYPE_NOTES 赋值"
-    open_idx = text.index("{", start)
-    depth = 0
-    in_str = None
-    end = -1
-    for i in range(open_idx, len(text)):
-        ch = text[i]
-        if in_str:
-            if ch == "\\":
-                continue
-            if ch == in_str:
-                in_str = None
-            continue
-        if ch in ("'", '"'):
-            in_str = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                end = i
-                break
-    assert end != -1, "TYPE_NOTES 字典大括号未配对闭合"
-    fragment = text[open_idx:end + 1]
-    try:
-        notes = ast.literal_eval(fragment)
-    except (ValueError, SyntaxError) as exc:
-        raise AssertionError(
-            f"TYPE_NOTES 片段无法 literal_eval 解析: {exc}\n片段: {fragment!r}"
-        ) from exc
-    assert isinstance(notes, dict), f"TYPE_NOTES 解析结果非 dict: {type(notes)}"
+    """经共享加载器加载 supply_router.py，读取 TYPE_NOTES 字面量。
+
+    skip-if-missing 语义不变：提供侧缺席/不可加载 → pytest.skip；
+    结构漂移（TYPE_NOTES 缺失或非 dict）→ 断言红（守卫职责）。
+    """
+    mod = load_provider_module(SUPPLY_ROUTER_PATH, "supply_router_authority")
+    if mod is None:
+        pytest.skip("supply_router.py 不可用（缺席环境跳过）")
+    notes = getattr(mod, "TYPE_NOTES", None)
+    assert isinstance(notes, dict), (
+        f"{SUPPLY_ROUTER_PATH} 中 TYPE_NOTES 缺失或非 dict: {type(notes)}"
+    )
     return notes
 
 
 @pytest.mark.skipif(not os.path.exists(SUPPLY_ROUTER_PATH),
-                    reason="swe-eval 仓不在本机")
+                    reason="样例仓不在本机")
 class TestTypeNotesMirror:
-    """契约 I-7：supply_consumer._TYPE_NOTES 镜像 swe-eval supply_router.TYPE_NOTES。"""
+    """契约 I-7：supply_consumer._TYPE_NOTES 镜像本地 supply_router.TYPE_NOTES。"""
 
     def test_type_notes_keys_match(self):
         authority = _load_authority_type_notes()

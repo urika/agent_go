@@ -620,6 +620,28 @@ def slugify_branch_name(title: str, max_len: int = 40) -> str:
         return 'unnamed'
     return slug[:max_len] if len(slug) > max_len else slug
 
+def worker_extra_cli_args(config: dict, backend_name: str, logger=None) -> list:
+    """P-5（EXP-ORC）：worker_extra_args[backend_name] 的守卫取值，追加到 worker CLI 命令。
+
+    配置形如 {"claude": ["--strict-mcp-config"], "pi": ["--no-mcp"]}；键 = worker backend 名，
+    值 = 追加旗标列表（list[str]）。缺省 / 类型不符返回 []（告警不中断，与 codex exec_args 守卫同风格）。
+    适用面 = 有 CLI 命令面的 backend（claude / pi / codex / opencode / dsh / zcode）；
+    openhands 为 HTTP 面、agent_loop 无 CLI，均不消费此键。
+    放 utils 是因为 subtask（headless claude 主路径）不能反向 import backends 包
+    （backends/__init__ 急切导入全部实现，claude_backend 又依赖 subtask，会成环）。
+    """
+    raw = (config or {}).get("worker_extra_args") or {}
+    if not isinstance(raw, dict):
+        if logger:
+            logger.warning(f"[worker_extra_args] 配置非 dict，忽略: {raw!r}")
+        return []
+    args = raw.get(backend_name) or []
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        if logger:
+            logger.warning(f"[worker_extra_args[{backend_name}]] 非字符串列表，忽略: {args!r}")
+        return []
+    return list(args)
+
 def _detect_commit_prefix(title: str) -> str:
     """根据标题关键词检测 Conventional Commits 类型前缀。"""
     title_lower = title.lower()

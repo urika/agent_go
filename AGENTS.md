@@ -40,7 +40,7 @@ agent_go resume <task-id>                                             # resume i
 agent_go recover <task-id>                                            # rebuild meta.json after SIGKILL
 agent_go inspect <task-id>                                            # preserved worktrees of failed subtasks
 agent_go review --task <task-id>                                      # aggregate result review (approve/reject)
-agent_go doctor [--json]                                              # 环境自检：config/git/orca/effects 队列/磁盘水位（硬项失败退出码 1）
+agent_go doctor [--json]                                              # 环境自检：config/git/orca/effects 队列/磁盘水位（硬项失败退出码 1）/stale 任务清点（ISSUE-71 软项）
 agent_go eval bench --suite golden                                    # model benchmark
 agent_go rules list / show / validate / replay / promote              # rule set pipeline CLI
 agent_go web --port 8091                                              # Web 操作台

@@ -1018,6 +1018,19 @@ def _build_task_md(subtask, repo, task_dir, worktree, logger, headless, merge_co
     if _supply_section:
         task_md_parts.append(_supply_section)
 
+    # ── B 段（arch_contract/v1）：架构契约只读约束 → worker 上下文 ──
+    try:
+        from . import architecture_contract as _arch_contract
+        _arch_section = _arch_contract.build_context(
+            _spec_cfg, task_dir=task_dir, section="plan",
+            task_text="%s %s" % (subtask.get("title", ""), subtask.get("description", "")),
+            subtasks=[subtask])
+    except Exception as _ac_exc:  # noqa: BLE001 — 架构契约绝不阻断任务
+        logger.debug(f"[architecture_contract] worker 架构约束构建失败（忽略）: {_ac_exc}")
+        _arch_section = ""
+    if _arch_section:
+        task_md_parts.append(_arch_section)
+
     # 注入直接上游子任务的共享上下文（仅依赖图中的直接上游）
     upstream_ids = subtask.get("depends_on", [])
     if upstream_ids:
@@ -1844,8 +1857,13 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                ok=bool(git_ok))
 
     git_commit_ms = (time.time() - git_start) * 1000
+    # 完成边界（ISSUE-73②）：无新增变更时不取 HEAD——此时 HEAD 即 base（或 base＋上游
+    # 合并），把它记成 commit_hash 会让 pipeline 的 empty_delivery_no_commits 守卫
+    # （1807208）误判「有 commit」，零内容交付（空 diff DELIVERY_READY 分支）由此绕过
+    # 兜底。实测两例：task-20261218-200935（第六单）、task-20261218-230214。commit 是
+    # 唯一完成边界：没有 worker 提交就没有 commit_hash。
     commit_hash = ""
-    if git_ok:
+    if git_ok and has_changes:
         _hash_result = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=str(worktree),
             capture_output=True, text=True,
@@ -2691,6 +2709,7 @@ def _verify_changes(task_id, sub_id, subtask, worktree, headless, task_md, env, 
                         subtask, worktree, verification, failed_cmds, failed_outputs,
                         git_diff, _cfg, logger,
                         metering_path=_cfg_for_meter.get("_metering_path", "") if _cfg_for_meter else "",
+                        task_dir=task_dir,
                         fallback=None,
                         label="review_agent.run_readonly_review",
                     )

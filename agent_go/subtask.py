@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from .config import log_event
+from .utils import worker_extra_cli_args
 from . import diag
 
 __all__: list[str] = []
@@ -358,6 +359,10 @@ def _run_headless(task_md: str, worktree: Path, env: dict[str, str], logger: log
                     cmd.extend(["--mcp-config", mcp_config_path])
             except Exception as _mcp_err:
                 logger.debug(f"[{sub_id}] MCP config 透传失败（已跳过）: {_mcp_err}")
+        # P-5（EXP-ORC）：worker CLI 追加旗标入口（worker_extra_args["claude"]；空 = 现状）。
+        # --strict-mcp-config 语义 = 只认 --mcp-config 显式给出的 server（用户级/项目级/宿主级
+        # 注册一律不可见），与上方 S9-A 的 --mcp-config 注入正交共存。
+        cmd.extend(worker_extra_cli_args(_cfg, "claude", logger))
         # C1 ISSUE-56 方案 A：零成本判别——ANTHROPIC_CUSTOM_HEADERS 是否真的进入子进程 env
         _custom_headers_env_set = bool(env.get("ANTHROPIC_CUSTOM_HEADERS"))
         # R19 AG-5：pin 上下文头追加到 ANTHROPIC_CUSTOM_HEADERS（executor 在 reload 路径设置 env）

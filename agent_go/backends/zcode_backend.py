@@ -36,6 +36,7 @@ from .base import BackendContext, BaseBackend, SubtaskResult
 from .registry import BackendRegistry
 from ..config import meter_event
 from ..console import _LazyConsole
+from ..utils import worker_extra_cli_args
 
 _console = _LazyConsole()
 
@@ -136,6 +137,8 @@ class ZCodeBackend(BaseBackend):
 
         cmd = prefix + ["--json", "--mode", mode,
                         "--cwd", str(ctx.worktree), "--prompt", ctx.task_md]
+        # P-5（EXP-ORC）：worker_extra_args["zcode"]
+        cmd += worker_extra_cli_args(ctx.config, "zcode", ctx.logger)
 
         ctx.logger.info(
             f"[ZCodeBackend] {ctx.sub_id} 启动 zcode "

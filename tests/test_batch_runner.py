@@ -256,3 +256,46 @@ def test_run_batch_skips_missing_spec(kanban_board, monkeypatch, tmp_path):
                      spec_path=str(tmp_path / "missing.md"))
     run_batch([item], dry_run=False)
     assert "--spec" not in seen[0]
+
+
+# ── ISSUE-72：脏处置透传 ──────────────────────────────────────────
+
+def _item_with_dirty(dirty: str = ""):
+    from agent_go.batch_runner import BatchItem
+    return BatchItem(card_id="c1", title="t", repo="/tmp", task="任务文本",
+                     stage="implementation", automation="pending",
+                     spec_path="", dirty_handling=dirty)
+
+
+def test_batch_item_dirty_passthrough_argv(monkeypatch, tmp_path):
+    """dirty_handling=allow_dirty → 派生 argv 带 --allow-dirty（ISSUE-72）。"""
+    import subprocess as sp
+    from agent_go import batch_runner as br
+    item = _item_with_dirty("allow_dirty")
+    seen: list[list[str]] = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(list(argv))
+        return sp.CompletedProcess(argv, 0, json.dumps({"task_id": "t-x"}) + "\n", "")
+
+    monkeypatch.setattr(br.subprocess, "run", fake_run)
+    monkeypatch.setattr(br, "_task_status", lambda tid: "DELIVERY_READY")
+    br.run_batch([item], dry_run=False)
+    assert seen and "--allow-dirty" in seen[0]
+
+
+def test_batch_item_no_dirty_keeps_default(monkeypatch):
+    """无脏处置字段 → argv 不带 allow_dirty/baseline（fail-safe 默认不变）。"""
+    import subprocess as sp
+    from agent_go import batch_runner as br
+    item = _item_with_dirty("")
+    seen: list[list[str]] = []
+
+    def fake_run(argv, capture_output=True, text=True, timeout=None):
+        seen.append(list(argv))
+        return sp.CompletedProcess(argv, 0, json.dumps({"task_id": "t-x"}) + "\n", "")
+
+    monkeypatch.setattr(br.subprocess, "run", fake_run)
+    monkeypatch.setattr(br, "_task_status", lambda tid: "DELIVERY_READY")
+    br.run_batch([item], dry_run=False)
+    assert seen and not any("--allow-dirty" in a or "--baseline" in a for a in seen)

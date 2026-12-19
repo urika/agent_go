@@ -37,9 +37,20 @@ def _start_heartbeat(task_dir: Path, logger: logging.Logger) -> threading.Event:
     进程在跑 → 每 HEARTBEAT_INTERVAL 秒 touch 一次；SIGKILL 后文件冻结，
     下一次 stale 清理可用其 mtime 准确区分"长任务运行中"与"进程已死"。
     返回 stop Event；调用方在所有退出路径调用 _stop_heartbeat 收尾。
+
+    ISSUE-71：心跳线程同时刷新任务租约（lease.json，pid+时间戳）；
+    进程异常退出后租约遗留为过期租约，供 lease.stale_info 判定 stale。
     """
     hb_path = task_dir / "heartbeat"
     stop_event = threading.Event()
+
+    # 租约登记/接管：run 首次写入后此处周期刷新；resume 用新 pid 覆盖过期租约。
+    # 写失败不阻断（stale 检测会回退 heartbeat/meta mtime 判活）。
+    try:
+        from .lease import write_lease
+        write_lease(task_dir)
+    except OSError as _e:
+        logger.warning(f"[lease] 租约写入失败（回退文件判活）: {_e}")
 
     def _beat() -> None:
         while not stop_event.wait(HEARTBEAT_INTERVAL):
@@ -48,6 +59,11 @@ def _start_heartbeat(task_dir: Path, logger: logging.Logger) -> threading.Event:
             except OSError as _e:
                 logger.warning(f"[heartbeat] 写入失败（心跳停止）: {_e}")
                 break
+            try:
+                from .lease import touch_lease
+                touch_lease(task_dir)
+            except Exception as _e:  # noqa: BLE001 — 租约刷新失败不中断心跳
+                logger.debug(f"[lease] 刷新失败（忽略）: {_e}")
 
     _t = threading.Thread(target=_beat, daemon=True, name=f"heartbeat-{task_dir.name}")
     _t.start()
@@ -55,7 +71,7 @@ def _start_heartbeat(task_dir: Path, logger: logging.Logger) -> threading.Event:
         hb_path.touch()
     except OSError as _e:
         logger.warning(f"[heartbeat] 初始写入失败: {_e}")
-    logger.debug(f"[heartbeat] 已启动（interval={HEARTBEAT_INTERVAL}s）")
+    logger.debug(f"[heartbeat] 已启动（interval={HEARTBEAT_INTERVAL}s，含租约刷新）")
     return stop_event
 
 
@@ -66,6 +82,12 @@ def _stop_heartbeat(task_dir: Path, stop_event: Optional[threading.Event]) -> No
     try:
         (task_dir / "heartbeat").unlink()
     except FileNotFoundError:
+        pass
+    # ISSUE-71：正常退出同步移除租约（SIGKILL 路径自然遗留为过期租约）
+    try:
+        from .lease import remove_lease
+        remove_lease(task_dir)
+    except Exception:  # noqa: BLE001 — 清理失败不影响退出
         pass
 
 
