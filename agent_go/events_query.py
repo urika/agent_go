@@ -199,6 +199,7 @@ def query_events(
     until_ms = parse_time_spec(until)
     # task_id 规范化：None 保持不过滤；str 规范化为单元素列表；list[str] 直接用
     # （不修改入参本身，只读遍历）
+    task_ids: Optional[tuple[str, ...]] = None
     if task_id is None:
         task_ids = None
     elif isinstance(task_id, str):
