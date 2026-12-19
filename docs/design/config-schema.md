@@ -1,7 +1,7 @@
 # 配置 Schema 参考文档
 
 > 状态：As-Built（对应 `config.py` `DEFAULT_CONFIG`）
-> 更新日期：2026-11-15（新增 21d `asset_supply` 段；前次 2026-10-31 新增 21a `instance_history` 段）
+> 更新日期：2026-12-17（新增 21e `architecture` 段；前次 2026-11-15 新增 21d `asset_supply` 段）
 > 关联：[spec.md](../spec.md) config.py 接口签名、[ADR-005](adr/ADR-005-cost-control-layers.md) 成本控制层、[timeout-kill-strategy-2026-08-06.md](timeout-kill-strategy-2026-08-06.md) L1/L2/L3
 
 本文档列出 `~/.agent_go/config.json` 的全部顶层配置块、字段、默认值、类型和语义。配置文件不存在时自动创建，与 `DEFAULT_CONFIG` 浅合并（用户配置覆盖默认值）。
@@ -10,7 +10,7 @@ API key 解析优先级：环境变量 `AGENT_GO_API_KEY` > `config.json` `plan_
 
 ---
 
-## 顶层配置块一览（21 个）
+## 顶层配置块一览（21 个主块，含 21a–21e）
 
 | # | 配置块 | 默认开关 | 用途 |
 |---|---|---|---|
@@ -27,6 +27,7 @@ API key 解析优先级：环境变量 `AGENT_GO_API_KEY` > `config.json` `plan_
 | 11 | `agents` | — | Agent 类型默认配置 |
 | 12 | `artifact_dir` | `null` | 产物导出目录 |
 | 12a | `pipeline` | `local_model_serialize: true` | Pipeline 调度行为（T09 本地模型自动限流） |
+| 12b | `lease` | `stale_minutes: 30` | 任务租约与 stale 回收（ISSUE-71）：list/doctor/trust/clean --stale 共用的心跳超期阈值 |
 | 13 | `worker_models` | — | 难度→模型路由 |
 | 14 | `worker_models_fallback` | — | 难度→模型降级备选 |
 | 15 | `worker_models_degrades` | — | 预算降级时难度下移映射 |
@@ -45,6 +46,7 @@ API key 解析优先级：环境变量 `AGENT_GO_API_KEY` > `config.json` `plan_
 | 21b | `effects` | `enabled: false` | 持久副作用队列（ADR-023）：通知等外部动作先落盘、崩溃后补投 |
 | 21c | `orca` | `enabled: false` | Orca 交互面整合（ADR-027）：出站投影／入站开关／Orca 来源的停靠上限 |
 | 21d | `asset_supply` | `enabled: false` | 跨仓资产供给参考（ADR-024/I-7）：swe-eval 三件套投影读取消费，供给参考段注入 TASK.md |
+| 21e | `architecture` | `enabled: false` | 架构契约消费（ADR-028/B 段）：arch_contract/v1 读入，约束/检查单/ABB 注入 planner/reviewer/worker，meta 记录 hash |
 
 ---
 
@@ -288,6 +290,16 @@ Pipeline 调度行为（T09 本地模型自动限流，并发调度原则 2026-0
 
 ---
 
+## 12b. `lease`
+
+任务租约与 stale 检测/安全回收（ISSUE-71，模块 `lease.py`）。任务启动时在任务目录写 `lease.json`（pid + started_at + heartbeat），pipeline 心跳线程周期刷新；进程异常退出后遗留为过期租约。stale 判据（list 标注／doctor 清点／trust 排除）：记录的进程已不存在**或**心跳超期；安全清理（`clean --stale`）另要求进程已死**且**心跳超期，只标记 `stale_aborted` 不删目录，活 pid／`.task.lock` 被持／`.preserved`／`.adopted` 现场一律跳过。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `stale_minutes` | int | `30` | stale 心跳超期阈值（分钟）。四个消费点共用：`list` 标注、`doctor` 第⑥项清点、`trust` 统计排除、`clean --stale` 处置 |
+
+---
+
 ## 13–16. Worker 模型路由
 
 ### `worker_models`（难度→模型）
@@ -307,6 +319,7 @@ Pipeline 调度行为（T09 本地模型自动限流，并发调度原则 2026-0
 | `worker_backend` | str | `""` | B3 全局显式 backend（如 `"pi"`，需本机已装对应 CLI） |
 | `worker_backend_by_difficulty` | dict | `{easy/medium/hard: ""}` | B4 按难度路由 backend（空 = 不覆盖） |
 | `worker_backend_by_type` | dict | `{}` | B4 按 agent_type 路由 backend（如 `{"explore": "pi"}`） |
+| `worker_extra_args` | dict | `{}` | 按 backend 给 worker CLI 追加旗标。键 = backend 名（`claude`/`pi`/`codex`/`opencode`/`dsh`/`zcode`），值 = 追加旗标列表（list[str]）。空 = 现状（不追加）。适用面 = 有 CLI 命令面的 backend；openhands 为 HTTP 面、agent_loop 无 CLI，不消费此键。与 codex 专属的 `backends.codex.exec_args` 为叠加关系（两处都追加）。注入点：headless claude 主路径（`subtask._run_one`）、claude 交互路径（`claude_backend._run_interactive`，含 greywall/原生降级形态）、pi/codex/opencode/dsh/zcode 各自命令构造处 |
 | `backend_promo` | dict | `{}` | 促销窗口路由（空 = 不启用）。字段：`backend` / `start` / `end`（YYYY-MM-DD 闭区间）/ `daily_start` / `daily_end`（HH:MM，支持跨午夜）/ `tz_offset`（默认 8 = 北京时间）。窗口内且无任何显式声明时优先用指定 backend，要求本机可用（`BaseBackend.available()`） |
 
 解析优先级（高→低）：`subtask.backend` > `worker_backend` > `worker_backend_by_type` >
@@ -315,6 +328,10 @@ Pipeline 调度行为（T09 本地模型自动限流，并发调度原则 2026-0
 修复路径（fix/replan/reload）走同一解析（`backends/dispatch.run_repair`）。
 **命名警示**：勿用 deprecated 的 `worker_backends`（模型名→`ANTHROPIC_BASE_URL` 映射，见
 `plan_api.worker_base_url` 条目），与 B4 路由键语义完全不同。
+
+`worker_extra_args` 示例（各 CLI 的 MCP 关闭面等价旗标不同）：
+`{"claude": ["--strict-mcp-config"], "pi": ["--no-mcp"]}`
+claude 的 `--strict-mcp-config` 语义 = 只认 `--mcp-config` 显式给出的 server（用户级/项目级/宿主级注册一律不可见），与 `mcp_servers` 配置的 S9-A 注入正交共存；pi 无该旗标，关闭面等价物是 `--no-mcp`。典型用法：同时配 claude 与 pi 两键，无论实际路由到哪个 backend 关闭面都成立。
 
 `backend_promo` 示例（GLM Coding Plan Flash×ZCode 夜间免费，glm-5.3-flash 仅 ZCode 本体免费）：
 `{"backend": "zcode", "start": "2026-09-04", "end": "2026-09-20", "daily_start": "23:00", "daily_end": "09:00"}`
@@ -642,6 +659,23 @@ swe-eval 按 D9 hub 文件路径约定产出三件套投影：`results/quality/w
 | `patterns` | str | `""` | swe-eval `meta/patterns/registry.yaml` 绝对路径；需 PyYAML（dev 依赖），缺失时跳过模式段 |
 | `max_cards` | int | `10` | 知识卡渲染上限 |
 | `max_patterns` | int | `5` | validated 模式渲染上限 |
+
+---
+
+## 21e. `architecture`（架构契约消费，ADR-028 / B 段，默认关）
+
+读取 archmeta 导出的 `arch_contract/v1` JSON（principles / target_states / transitions / debts / building_blocks / assembly_rules / architecture_constraints / checklist / version / source_hash），将**只读**架构约束、设计准入检查单（DEG）与相关 ABB 摘要注入 planner（spec_context）、architecture_review、deep review、readonly review 与 worker TASK.md；不改变架构决策权（仍归人/目标仓 ADR），不写 archmeta。默认关、全链 fail-open；`mode=blocking` 时为确定性交付门（契约不可用或 `require_review` 未获 approved 时阻断）。任务 meta 记录 `arch_contract_hash` / `arch_contract_version` / `architecture_contract`。详见 ADR-028（内部 ADR，公开树不随附）。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `false` | 总开关（默认关；不随 spec 自动启用） |
+| `arch_contract_path` | str | `""` | `arch_contract/v1` JSON 路径（空 = 尝试 Task Spec `arch_contract:` / task meta） |
+| `mode` | str | `"advisory"` | `advisory`=只注入+记录；`blocking`=契约不可用/审查未通过时交付门阻断 |
+| `require_review` | bool | `false` | blocking 模式下是否要求 `architecture_review.decision == approved` |
+| `max_constraints` | int | `20` | 注入架构约束上限 |
+| `max_checklist` | int | `12` | 注入 DEG 检查项上限 |
+| `max_abb` | int | `8` | 注入相关 ABB 摘要上限 |
+| `max_context_chars` | int | `6000` | 架构上下文最大字符数（超限截断） |
 
 ---
 

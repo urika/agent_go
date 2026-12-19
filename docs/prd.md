@@ -114,7 +114,7 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 - 失败阻断、状态恢复和人工审查。
 - 成本控制、模型路由和结构化计量。
 - CLI、JSON 和 MCP 调用接口。
-- 需求入口的结构化输入（单任务 Task Spec）与需求拆解（需求文本 → 3–8 个功能单元 → 各自 Task Spec → 看板卡片）。**边界**：拆解出的 Spec 需人工补齐至通过 L1；多卡片之间当前无依赖编排，顺序由人排。补齐计划见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)。
+- 需求入口的结构化输入（单任务 Task Spec）与需求拆解（需求文本 → 3–8 个功能单元 → 各自 Task Spec → 看板卡片）。**边界**：拆解出的 Spec 需人工补齐至通过 L1；多卡片依赖编排已实现（`depends_on` 声明＋校验＋拓扑波次，见 §4.0 F-REQ-3/4）。详见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)。
 
 ### 3.2 当前不在承诺范围
 
@@ -134,21 +134,22 @@ Accepted Delivery Rate 逼近 1  ∧  Human Intervention Minutes → 0  ∧  Cos
 
 ## 4. 功能需求
 
-### 4.0 需求入口（F-REQ 组，proposed 2026-11-20）
+### 4.0 需求入口（F-REQ 组，implemented 2026-11-20）
 
 需求进入系统这一段目前有三个能力：单任务 Task Spec（`run --spec`，L1 准入）、需求拆解
 （需求文本 → 3–8 个功能单元 → 各自 Spec → 看板卡片）、卡片派发（`--spec` 进入执行）。
-三者已落地，但**拆解产物的质量与多卡依赖顺序没有保障**。
+三者已落地；拆解产物质量（L1 闭环＋有界修复）与多卡依赖顺序（`depends_on`＋拓扑波次）
+已由 F-REQ-1~4 保障。
 
 需求、能力、验收与开发拆分见 [需求入口能力规格](design/requirement-intake-requirements-20261120.md)：
 
 | ID | 能力 | 状态 |
 |---|---|---|
-| F-REQ-1 | Spec 质量保障：生成时注入仓库事实与 L1 门槛、有界修复一次、四级质量分级（pass/warn/fail/generated_failed）、fail 进人工队列不进自动建卡 | proposed |
-| F-REQ-2 | 派发闸门：派发前用当前 Spec 文件重算 L1，不吃生成时的旧结论 | proposed |
-| F-REQ-3 | 卡片依赖：`depends_on` 可声明、可校验（存在性/自依赖/环） | proposed |
-| F-REQ-4 | 依赖编排：按拓扑波次执行，依赖满足只看上游任务的 `accepted_delivery`，上游失败级联阻断下游 | proposed |
-| F-REQ-5 | 串行安全基线：同一 repo 严格串行，跨 repo 才允许并行 | proposed |
+| F-REQ-1 | Spec 质量保障：生成时注入仓库事实与 L1 门槛、有界修复一次、四级质量分级（pass/warn/fail/generated_failed）、fail 进人工队列不进自动建卡 | implemented（2026-11-20，G1 补齐批次） |
+| F-REQ-2 | 派发闸门：派发前用当前 Spec 文件重算 L1，不吃生成时的旧结论 | implemented（2026-11-20，G1 补齐批次） |
+| F-REQ-3 | 卡片依赖：`depends_on` 可声明、可校验（存在性/自依赖/环） | implemented（ADR-026 §3.1.1） |
+| F-REQ-4 | 依赖编排：按拓扑波次执行，依赖满足只看上游任务的 `accepted_delivery`，上游失败级联阻断下游 | implemented（`kanban orchestrate`） |
+| F-REQ-5 | 串行安全基线：同一 repo 严格串行，跨 repo 才允许并行 | implemented（同仓严格串行） |
 
 **边界**：不做 PRD → 多层 epic 的自动分解；不做 Spec-as-Source；不引入跨任务工作区共享。
 开工前须按规格 §8 补 ADR（卡片数据契约变更）。

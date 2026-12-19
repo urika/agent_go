@@ -1,7 +1,7 @@
 # 需求入口能力规格：Spec 质量保障与多任务依赖编排 v0.1
 
 > 日期：2026-11-20
-> 状态：**Draft**（需求基线，未开工；开工前须按 §8 补 ADR）
+> 状态：**Implemented**（F-REQ-1~7 已落地，AC-RI 勾选 26/26；与 roadmap §7.19 一致；后续变更须按 §8 补 ADR）
 > 适用仓库：agent_go
 > 上位：[PRD §3.1 产品范围](../prd.md)、[功能架构 §2 功能主链](functional-architecture.md)、
 > [北极星三支柱](../prd.md#11a-北极星全自主交付渐进自治)（Spec 质量是最高杠杆，P9）

@@ -15,7 +15,7 @@ agent_go 是 Phase 3–4 的交付编排器：消费已形成的任务规格，�
 
 1. 执行闭环回答“这次交付是否成立”。学习闭环只回答“下次可以参考什么”，不能回写成功状态。
 2. 近期目标是 Spec-First → Spec-Anchored，不是 Spec-as-Source。规格绑定和证明一次交付；代码仍可由人或 Agent 修改。
-3. 只有显式 `spec_mode=anchored` 的任务才追加规格门。无 Spec 任务继续使用原 Accepted Delivery 判定。该门尚未实现，需求基线见 v1.4。
+3. 只有显式 `spec_mode=anchored` 的任务才追加规格门。无 Spec 任务继续使用原 Accepted Delivery 判定。该门已实现（`spec_gate.py`，仅在 `spec_mode=anchored` 时追加；需求基线见 v1.4）。
 4. 输入按权威使用，不能把所有上下文当成同等约束：
    1. 本次 Task Spec，以及目标仓库已批准的 ADR / 接口契约。二者冲突时停止并交给人。
    2. 目标仓库的代码、测试和配置，表示现状。
@@ -56,7 +56,7 @@ As-Built 主链是 `Plan -> Decompose -> Execute -> Verify -> Delivery`。交付
 | 卡片 → 执行 | `POST /api/kanban/cards/<id>/dispatch` → `run --spec`（L1 通过时） | 拆解产物常因章节过短未过 L1，此时按描述派发 |
 
 缺口（未实现，不是文档承诺）：需求级 PRD 不自动分解为多层 Task Spec 树；拆解生成的 Spec
-质量依赖 LLM 且不自动加长补全；多卡片之间没有依赖编排（并行/串行由人排）；需求变更不反向
+质量依赖 LLM 且不自动加长补全；多卡片依赖编排已实现（`depends_on` 声明＋校验＋拓扑波次，`kanban orchestrate`，见 roadmap §7.19）；需求变更不反向
 追踪已有任务。补齐设计见 [需求入口能力规格](requirement-intake-requirements-20261120.md)。
 
 上下文选择和收尾晋升是目标态旁路。它们可以减少探索成本，但不能单独构成完成证明。
@@ -100,7 +100,7 @@ As-Built 主链是 `Plan -> Decompose -> Execute -> Verify -> Delivery`。交付
 | Verify | 当前 AC 绑定的命令或人工检查要求 | 其他任务的修法、gold patch |
 | Delivery | 交付证据；锚定任务再加逐 AC 证据 | 新的长期知识写入 |
 
-archmeta 负责架构资产账本和设计件到 Task Spec 的确定性打包，不拥有目标仓库的决策权。`agent_go-wiki` 负责人审后的运行经验。二者都不替代本次 Spec。
+archmeta 负责架构资产账本和设计件到 Task Spec 的确定性打包，不拥有目标仓库的决策权。`agent_go-wiki` 负责人审后的运行经验。二者都不替代本次 Spec。`agent_go` 在 `config.architecture.enabled=true` 时只读消费 archmeta 导出的 `arch_contract/v1`（ADR-028（内部 ADR，公开树不随附））：把架构约束/设计准入检查单/相关 ABB 摘要注入 planner、architecture_review、reviewer 与 worker，并在任务 meta 记录 `arch_contract_hash`；不改变架构决策权。
 
 ### 4.2 晋升
 
